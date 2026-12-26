@@ -16,21 +16,32 @@ pub fn font(f: Face) -> HFONT {
 
 // ---- colours ----------------------------------------------------------------------------------
 #[derive(Clone, Copy)]
-pub struct Pal { pub dark: bool, pub bg: u32, pub panel: u32, pub field: u32, pub text: u32, pub sub: u32, pub line: u32, pub accent: u32, pub accent_text: u32, pub sel: u32, pub hover: u32, pub good: u32, pub bad: u32, pub warn: u32 }
+pub struct Pal { /** Colours of our own, so the title bar gets them too. */ pub own: bool, pub dark: bool, pub bg: u32, pub panel: u32, pub field: u32, pub text: u32, pub sub: u32, pub line: u32, pub accent: u32, pub accent_text: u32, pub sel: u32, pub hover: u32, pub good: u32, pub bad: u32, pub warn: u32 }
 const fn c(x: u32) -> u32 { (x & 255) << 16 | x & 0xff00 | x >> 16 }
-const DARK: Pal = Pal { dark: true, bg: c(0x202124), panel: c(0x2B2D31), field: c(0x1A1B1E), text: c(0xE8EAED), sub: c(0xA0A6AE), line: c(0x43464C), accent: c(0x4C9FE8), accent_text: c(0x0B1620), sel: c(0x264B6E), hover: c(0x383B41), good: c(0x5CC98A), bad: c(0xF28B82), warn: c(0xF2B65A) };
-const LIGHT: Pal = Pal { dark: false, bg: c(0xF5F6F8), panel: c(0xFFFFFF), field: c(0xFFFFFF), text: c(0x1D1F23), sub: c(0x5C636E), line: c(0xCBD0D8), accent: c(0x1769B5), accent_text: c(0xFFFFFF), sel: c(0xCCE4F9), hover: c(0xE4EBF3), good: c(0x1B8A4B), bad: c(0xC0362C), warn: c(0xA8650A) };
+const DARK: Pal = Pal { own: false, dark: true, bg: c(0x202124), panel: c(0x2B2D31), field: c(0x1A1B1E), text: c(0xE8EAED), sub: c(0xA0A6AE), line: c(0x43464C), accent: c(0x4C9FE8), accent_text: c(0x0B1620), sel: c(0x264B6E), hover: c(0x383B41), good: c(0x5CC98A), bad: c(0xF28B82), warn: c(0xF2B65A) };
+const LIGHT: Pal = Pal { own: false, dark: false, bg: c(0xF5F6F8), panel: c(0xFFFFFF), field: c(0xFFFFFF), text: c(0x1D1F23), sub: c(0x5C636E), line: c(0xCBD0D8), accent: c(0x1769B5), accent_text: c(0xFFFFFF), sel: c(0xCCE4F9), hover: c(0xE4EBF3), good: c(0x187F45), bad: c(0xC0362C), warn: c(0xA8650A) };
+/// Every theme by name. "System" follows Windows and isn't listed.
+pub const THEMES: [(&str, Pal); 9] = [("Light", LIGHT), ("Dark", DARK),
+    ("AMOLED", Pal { own: true, dark: true, bg: c(0x000000), panel: c(0x000000), field: c(0x000000), text: c(0xF2F2F2), sub: c(0xA3A3A3), line: c(0x303030), accent: c(0x4C9FE8), accent_text: c(0x04101C), sel: c(0x14395C), hover: c(0x1E1E1E), good: c(0x4FD08A), bad: c(0xFF8A80), warn: c(0xFFB84D) }),   // Pure black, for OLED screens: black pixels are switched off.
+    ("Mocha", Pal { own: true, dark: true, bg: c(0x2A211C), panel: c(0x352A24), field: c(0x221A16), text: c(0xF3E9E0), sub: c(0xBFA999), line: c(0x55453B), accent: c(0xD9A06B), accent_text: c(0x24160C), sel: c(0x5C4331), hover: c(0x44362D), good: c(0x8FC98A), bad: c(0xF0948A), warn: c(0xF0C070) }),
+    ("Cappuccino", Pal { own: true, dark: false, bg: c(0xF3EAE0), panel: c(0xFBF6F0), field: c(0xFFFCF8), text: c(0x3A2A20), sub: c(0x745E50), line: c(0xD9C8B8), accent: c(0x8A5A35), accent_text: c(0xFFFFFF), sel: c(0xEAD5BF), hover: c(0xEFE2D4), good: c(0x3F7A3A), bad: c(0xB23A2E), warn: c(0x94590C) }),
+    ("Midnight", Pal { own: true, dark: true, bg: c(0x0F1729), panel: c(0x18223A), field: c(0x0B1120), text: c(0xE6ECF8), sub: c(0x9AA9C7), line: c(0x2F3D5C), accent: c(0x7AA2F7), accent_text: c(0x0A1224), sel: c(0x26407A), hover: c(0x22304F), good: c(0x6FD3A0), bad: c(0xF78FA0), warn: c(0xF2BF6B) }),
+    ("Forest", Pal { own: true, dark: true, bg: c(0x16211B), panel: c(0x1F2D25), field: c(0x111A15), text: c(0xE6F0E8), sub: c(0x9DB3A3), line: c(0x37493D), accent: c(0x6CC08B), accent_text: c(0x0A1A10), sel: c(0x2B5540), hover: c(0x2A3B31), good: c(0x8BD17C), bad: c(0xF2938A), warn: c(0xE8BE66) }),
+    ("Plum", Pal { own: true, dark: true, bg: c(0x221A2B), panel: c(0x2D2338), field: c(0x1B1422), text: c(0xF0E8F7), sub: c(0xB6A5C6), line: c(0x4A3B5A), accent: c(0xC08BEA), accent_text: c(0x1E0F2B), sel: c(0x523A6E), hover: c(0x3A2E48), good: c(0x7FD0A0), bad: c(0xF78DA0), warn: c(0xF0BE70) }),
+    ("Rose", Pal { own: true, dark: false, bg: c(0xFBEFF1), panel: c(0xFFF8F9), field: c(0xFFFDFD), text: c(0x3C2229), sub: c(0x7C5A64), line: c(0xE6CBD1), accent: c(0xB23A62), accent_text: c(0xFFFFFF), sel: c(0xF6D3DC), hover: c(0xF6E3E7), good: c(0x2F7D4F), bad: c(0xB3261E), warn: c(0x94590C) }),
+];
+pub fn theme_names() -> Vec<&'static str> { std::iter::once("System").chain(THEMES.iter().map(|t| t.0)).collect() }
 pub fn pal() -> Pal { PAL.get() }
 pub fn blend(a: u32, b: u32, t: f32) -> u32 { let m = |s: u32| { let (x, y) = ((a >> s & 255) as f32, (b >> s & 255) as f32); ((x + (y - x) * t) as u32) << s }; m(0) | m(8) | m(16) }
 fn system_dark() -> bool { unsafe { let (mut v, mut n) = (1u32, 4u32); RegGetValueW(HKEY_CURRENT_USER, w(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize").as_ptr(), w("AppsUseLightTheme").as_ptr(), RRF_RT_REG_DWORD, null_mut(), &mut v as *mut u32 as *mut c_void, &mut n) == 0 && v == 0 } }
 pub fn set_theme(mode: &str) {
-    let dark = mode == "Dark" || mode != "Light" && system_dark(); PAL.set(if dark { DARK } else { LIGHT });
+    let p = THEMES.iter().find(|t| t.0 == mode).map_or_else(|| if system_dark() { DARK } else { LIGHT }, |t| t.1); let dark = p.dark; PAL.set(p);
     unsafe {   // the same switch File Explorer uses for dark menus and scrollbars
         let u = GetModuleHandleW(w("uxtheme.dll").as_ptr()); if !u.is_null() { if let Some(f) = GetProcAddress(u, 135 as *const u8) { let f: extern "system" fn(i32) -> i32 = std::mem::transmute(f); f(if dark { 2 } else { 3 }); } if let Some(f) = GetProcAddress(u, 136 as *const u8) { let f: extern "system" fn() = std::mem::transmute(f); f(); } }
     }
     for f in forms() { f.skin(); }
 }
-pub fn title_bar(h: HWND) { let d = pal().dark as i32; unsafe { DwmSetWindowAttribute(h, 20, &d as *const i32 as *const c_void, 4); } }
+pub fn title_bar(h: HWND) { let p = pal(); let d = p.dark as i32; const NORMAL: u32 = 0xffff_ffff; unsafe { DwmSetWindowAttribute(h, 20, &d as *const i32 as *const c_void, 4); for (a, v) in [(35, p.bg), (36, p.text), (34, p.line)] { let v = if p.own { v } else { NORMAL }; DwmSetWindowAttribute(h, a, &v as *const u32 as *const c_void, 4); } } }
 pub fn theme(h: HWND, dark: &str, light: &str) { unsafe { SetWindowTheme(h, w(if pal().dark { dark } else { light }).as_ptr(), null()); } }
 pub fn skin_list(h: HWND) { unsafe { let p = pal(); theme(h, "DarkMode_Explorer", "Explorer"); theme(SendMessageW(h, LVM_GETHEADER, 0, 0) as HWND, "DarkMode_ItemsView", "ItemsView"); SendMessageW(h, LVM_SETBKCOLOR, 0, p.field as isize); SendMessageW(h, LVM_SETTEXTBKCOLOR, 0, p.field as isize); SendMessageW(h, LVM_SETTEXTCOLOR, 0, p.text as isize); } }
 
@@ -114,13 +125,28 @@ pub fn make_list(parent: HWND, id: i32, cols: &[(&str, i32, bool)], single: bool
 }
 unsafe extern "system" fn list_proc(h: HWND, m: u32, wp: WPARAM, l: LPARAM, _: usize, _: usize) -> LRESULT {
     if m == WM_NOTIFY { let n = &*(l as *const NMHDR); if n.code == NM_CUSTOMDRAW && n.hwndFrom == send(h, LVM_GETHEADER, 0, 0) as HWND {
-        let d = &*(l as *const NMCUSTOMDRAW); if d.dwDrawStage == CDDS_PREPAINT { return CDRF_NOTIFYITEMDRAW as isize; }
+        let d = &*(l as *const NMCUSTOMDRAW); if d.dwDrawStage == CDDS_PREPAINT { return (CDRF_NOTIFYITEMDRAW | CDRF_NOTIFYPOSTPAINT) as isize; }
+        if d.dwDrawStage == CDDS_POSTPAINT {   // the empty part after the last column
+            let r = client(n.hwndFrom); let mut x = 0; for i in 0..send(n.hwndFrom, HDM_GETITEMCOUNT, 0, 0) { let mut q: RECT = zeroed(); send(n.hwndFrom, HDM_GETITEMRECT, i as usize, &mut q as *mut _ as isize); x = x.max(q.right); } if x < r.right { fill(d.hdc, rect(x, 0, r.right, r.bottom), pal().panel); fill(d.hdc, rect(x, r.bottom - 1, r.right, r.bottom), pal().line); } return 0;
+        }
         if d.dwDrawStage == CDDS_ITEMPREPAINT {
             let p = pal(); let r = d.rc; let mut b = [0u16; 64]; let mut i: HDITEMW = zeroed(); i.mask = HDI_TEXT | HDI_FORMAT; i.pszText = b.as_mut_ptr(); i.cchTextMax = 63; send(n.hwndFrom, HDM_GETITEMW, d.dwItemSpec, &mut i as *mut _ as isize);
             fill(d.hdc, r, p.panel); fill(d.hdc, rect(r.right - 1, r.top + 4, r.right, r.bottom - 5), p.line); fill(d.hdc, rect(r.left, r.bottom - 1, r.right, r.bottom), p.line); let mut t = from_w(&b); if i.fmt & HDF_SORTUP != 0 { t += "  \u{25b4}"; } if i.fmt & HDF_SORTDOWN != 0 { t += "  \u{25be}"; }
             text(d.hdc, &t, grow(r, -s(6), 0), p.sub, Face::Normal, LINE | if i.fmt & HDF_RIGHT != 0 { DT_RIGHT } else { 0 }); return CDRF_SKIPDEFAULT as isize;
         } } }
     if m == WM_NCDESTROY { ImageList_Destroy(send(h, LVM_GETIMAGELIST, LVSIL_SMALL as usize, 0)); RemoveWindowSubclass(h, Some(list_proc), 1); } DefSubclassProc(h, m, wp, l)
+}
+/// Draws a closed drop-down in the theme's colours; Windows only knows its own grey.
+unsafe extern "system" fn combo_proc(h: HWND, m: u32, wp: WPARAM, l: LPARAM, _: usize, _: usize) -> LRESULT {
+    match m {
+        WM_PAINT => {
+            let mut ps = zeroed(); let dc = BeginPaint(h, &mut ps); let r = client(h); buffered(dc, r, |dc| { let p = pal(); let off = IsWindowEnabled(h) == 0; let open = send(h, CB_GETDROPPEDSTATE, 0, 0) != 0; fill(dc, r, if off { p.bg } else { p.field }); frame(dc, r, if !off && (open || GetFocus() == h) { p.accent } else { p.line }); let ink = if off { blend(p.text, p.bg, 0.55) } else { p.text };
+                let k = send(h, CB_GETCURSEL, 0, 0); if k >= 0 { let n = send(h, CB_GETLBTEXTLEN, k as usize, 0).max(0) as usize; let mut b = vec![0u16; n + 1]; send(h, CB_GETLBTEXT, k as usize, b.as_mut_ptr() as isize); text(dc, &from_w(&b), rect(s(7), 0, r.right - s(22), r.bottom), ink, Face::Normal, LINE); }
+                let mut g = null_mut(); if GdipCreateFromHDC(dc, &mut g) == 0 { let z = s(16); Pen32::new(g, r.right - z - s(5), (r.bottom - z) / 2, z).lines(ink, &[(9.0, 12.5), (16.0, 19.5), (23.0, 12.5)]); GdipDeleteGraphics(g); } }); EndPaint(h, &ps); return 0;
+        }
+        WM_ERASEBKGND => return 1, WM_NCDESTROY => { RemoveWindowSubclass(h, Some(combo_proc), 2); }
+        WM_SETFOCUS | WM_KILLFOCUS | WM_ENABLE | CB_SETCURSEL | CB_SELECTSTRING | CB_RESETCONTENT | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_MOUSEMOVE | WM_MOUSELEAVE | WM_CAPTURECHANGED | WM_KEYDOWN | WM_MOUSEWHEEL => { let r = DefSubclassProc(h, m, wp, l); InvalidateRect(h, null(), 0); return r; } _ => {}
+    } DefSubclassProc(h, m, wp, l)
 }
 /// Answers a list's drawing and text questions.
 pub unsafe fn list_notify(l: LPARAM, src: &dyn Rows) -> Option<LRESULT> {
@@ -193,7 +219,7 @@ impl Form {
     pub fn plain(&self, id: i32, t: &str, x: i32, y: i32, wd: i32) -> HWND { let h = self.put("EDIT", t, WS_TABSTOP | (ES_AUTOHSCROLL | ES_READONLY) as u32, id, Kind::Plain, (x, y + 4, wd, 17)); send(h, EM_SETMARGINS, (EC_LEFTMARGIN | EC_RIGHTMARGIN) as usize, 0); h }
     pub fn button(&self, id: i32, t: &str, x: i32, y: i32, wd: i32) -> HWND { self.put("BUTTON", t, WS_TABSTOP | BS_PUSHBUTTON as u32, id, Kind::Button, (x, y, wd, 28)) }
     pub fn check(&self, id: i32, t: &str, on: bool, x: i32, y: i32, wd: i32) -> HWND { let h = self.put("BUTTON", t, WS_TABSTOP | BS_AUTOCHECKBOX as u32, id, Kind::Check, (x, y, wd, 24)); send(h, BM_SETCHECK, on as usize, 0); h }
-    pub fn combo(&self, id: i32, v: &[&str], sel: &str, x: i32, y: i32, wd: i32) -> HWND { let h = self.put("COMBOBOX", "", WS_TABSTOP | WS_VSCROLL | (CBS_DROPDOWNLIST | CBS_HASSTRINGS) as u32, id, Kind::Combo, (x, y, wd, 260)); for t in v.iter().copied().chain((!v.contains(&sel)).then_some(sel)) { let k = send(h, CB_ADDSTRING, 0, w(t).as_ptr() as isize); if t == sel { send(h, CB_SETCURSEL, k as usize, 0); } } h }
+    pub fn combo(&self, id: i32, v: &[&str], sel: &str, x: i32, y: i32, wd: i32) -> HWND { let h = self.put("COMBOBOX", "", WS_TABSTOP | WS_VSCROLL | (CBS_DROPDOWNLIST | CBS_HASSTRINGS) as u32, id, Kind::Combo, (x, y, wd, 260)); for t in v.iter().copied().chain((!v.contains(&sel)).then_some(sel)) { let k = send(h, CB_ADDSTRING, 0, w(t).as_ptr() as isize); if t == sel { send(h, CB_SETCURSEL, k as usize, 0); } } unsafe { SetWindowSubclass(h, Some(combo_proc), 2, 0); } h }
     /// An area the handler paints.
     pub fn canvas(&self, id: i32, r: (i32, i32, i32, i32)) -> HWND { self.put("STATIC", "", SS_OWNERDRAW, id, Kind::Draw, r) }
     pub fn list(&self, id: i32, cols: &[(&str, i32, bool)], r: (i32, i32, i32, i32)) -> HWND { self.rows(id, cols, r, true) }

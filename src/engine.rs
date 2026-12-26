@@ -194,7 +194,7 @@ impl Engine {
 
     fn load(&self) {
         {
-            let mut c = self.cfg.lock().unwrap(); if let Some(x) = self.read("settings.xml") { c.load(&x); }
+            let mut c = self.cfg.lock().unwrap(); if let Some(x) = self.read("settings.xml") { c.load(&x); if x.child("TrayTold").is_none() { c.tray_told = true; } }   // older versions said it every time
             c.settle(); self.apply(&c);
         }
         let Some(x) = self.read("downloads.xml") else { return }; let mut items = self.items.lock().unwrap(); let mut seen = HashSet::new();

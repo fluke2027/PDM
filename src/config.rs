@@ -51,7 +51,7 @@ macro_rules! settings { ($($f:ident $n:literal $t:ty = $d:expr;)*) => {
     } } }
 settings! {
     base_folder "BaseFolder" String = String::new(); connections "Connections" u32 = 8; retries "MaxRetries" u32 = 10; speed_limit "SpeedLimit" i64 = 0; limit_on "LimitOn" bool = false; theme "Theme" String = "System".into(); category_folders "CategoryFolders" bool = true;
-    show_progress "ShowProgress" bool = true; show_complete "ShowComplete" bool = true; close_to_tray "CloseToTray" bool = true; watch_clipboard "WatchClipboard" bool = false; agent "UserAgent" String = AGENT.into(); columns "Columns" String = String::new(); window "Window" String = String::new(); progress_size "ProgressSize" String = String::new();
+    show_progress "ShowProgress" bool = true; show_complete "ShowComplete" bool = true; close_to_tray "CloseToTray" bool = true; tray_told "TrayTold" bool = false; watch_clipboard "WatchClipboard" bool = false; agent "UserAgent" String = AGENT.into(); columns "Columns" String = String::new(); window "Window" String = String::new(); progress_size "ProgressSize" String = String::new();
     categories "Categories" Vec<Category> = default_categories(); queues "Queues" Vec<Queue> = vec![]; logins "Logins" Vec<Login> = vec![];
     proxy_mode "ProxyMode" String = "System".into(); proxy "Proxy" String = String::new(); proxy_user "ProxyUser" String = String::new(); proxy_password "ProxyPassword" Secret = Secret::default();
     cap_on "DataCapOn" bool = false; cap_mb "DataCapMB" i64 = 5120; cap_hours "DataCapHours" u32 = 4; cap_start "DataCapStart" i64 = 0; cap_used "DataCapUsed" i64 = 0;
@@ -60,7 +60,7 @@ settings! {
     torrent_peers "TorrentPeers" u32 = 60; upload_limit "UploadLimit" i64 = 0; seed_on "Seed" bool = true; seed_percent "SeedPercent" u32 = 100; dht "FindPeers" bool = true; listen_on "AcceptPeers" bool = false; listen_port "PeerPort" u32 = 51423;
     update_on "Updates" bool = true; update_last "UpdatesChecked" i64 = 0; update_skip "UpdatesSkip" String = String::new(); resume "Resume" String = String::new();
 }
-pub const AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) PDM/1.1";
+pub const AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) PDM/1.2";
 /// Everything in the default categories except plain text, which browsers show themselves.
 pub fn default_capture() -> String { DEFAULT_CATEGORIES.iter().flat_map(|c| c.1.split(' ')).filter(|t| !matches!(*t, "txt" | "csv" | "rtf")).chain(["torrent"]).collect::<Vec<_>>().join(" ") }
 
