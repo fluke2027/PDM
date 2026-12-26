@@ -1,5 +1,5 @@
 //! The main window: menu, toolbar, categories, list, tray icon, and everything that starts from them.
-use crate::{browser::{self, Offer}, bt, install, config::*, dialogs, engine::*, grab, http, media, scan, sys::*, tools, ui::*};
+use crate::{browser::{self, Offer}, bt, install, config::*, dialogs, engine::*, grab, http, media, scan, sys::*, tools, ui::*, update};
 use std::{cell::{Cell, RefCell}, collections::VecDeque, ffi::c_void, mem::zeroed, path::Path, ptr::{null, null_mut}, rc::Rc, sync::Arc};
 use windows_sys::{core::GUID, Win32::{Foundation::*, Globalization::*, Graphics::Gdi::*, System::{Com::*, DataExchange::*, Memory::*, Ole::*}, UI::{Controls::*, Input::KeyboardAndMouse::*, Shell::*, WindowsAndMessaging::*}}};
 
@@ -14,20 +14,20 @@ fn date(t: i64) -> String { if t <= 0 { return String::new(); } let l = local(t)
 
 // ---- commands ---------------------------------------------------------------------------------
 macro_rules! ids { ($($n:ident)*) => { #[allow(dead_code, non_camel_case_types, clippy::upper_case_acronyms)] #[repr(i32)] enum Id { Start = 99, $($n),* } $(pub const $n: i32 = Id::$n as i32;)* } }
-ids! { ADD ADDCLIP EXIT OPEN FOLDER RESUME STOP AGAIN DELETE PROPS LIMIT STOPALL CLEAR SCHED STARTQ STOPQ OPTIONS SIDE SYSTEM LIGHT DARK ABOUT DEQUEUE UP DOWN COPY SHOW BATCH GRAB IMPORT EXPORT FIND DROPBOX HIDEBOX TORRENT }
+ids! { ADD ADDCLIP EXIT OPEN FOLDER RESUME STOP AGAIN DELETE PROPS LIMIT STOPALL CLEAR SCHED STARTQ STOPQ OPTIONS SIDE SYSTEM LIGHT DARK ABOUT DEQUEUE UP DOWN COPY SHOW BATCH GRAB IMPORT EXPORT FIND DROPBOX HIDEBOX TORRENT UPDATE }
 const TO: i32 = 1000; const RUNQ: i32 = 1200; const HALTQ: i32 = 1400;   // plus the number of the queue
 pub const TREE: i32 = 50; pub const LIST: i32 = 51; pub const TOOLS: i32 = 52; pub const SEARCH: i32 = 53;
-const ENDED: u32 = WM_APP + 1; const OFFER: u32 = WM_APP + 2; const TRAY: u32 = WM_APP + 3; pub const DROPPED: u32 = WM_APP + 4; const NEXT: u32 = WM_APP + 5; const REVEAL: u32 = WM_APP + 6; pub const PULL: u32 = WM_APP + 7; const DONE: u32 = WM_APP + 8; const SCANNED: u32 = WM_APP + 9;
+const ENDED: u32 = WM_APP + 1; const OFFER: u32 = WM_APP + 2; const TRAY: u32 = WM_APP + 3; pub const DROPPED: u32 = WM_APP + 4; const NEXT: u32 = WM_APP + 5; const REVEAL: u32 = WM_APP + 6; pub const PULL: u32 = WM_APP + 7; const DONE: u32 = WM_APP + 8; const SCANNED: u32 = WM_APP + 9; pub const NEWS: u32 = WM_APP + 10;
 const BAR: [(i32, &str, &str); 13] = [(ADD, "Add URL", "add"), (RESUME, "Resume", "resume"), (STOP, "Stop", "stop"), (STOPALL, "Stop All", "stopall"), (0, "", ""), (DELETE, "Delete", "delete"), (CLEAR, "Delete Completed", "clear"), (0, "", ""), (OPTIONS, "Options", "options"), (SCHED, "Scheduler", "schedule"), (0, "", ""), (STARTQ, "Start Queue", "startq"), (STOPQ, "Stop Queue", "stopq")];
 const COLS: [(&str, i32, bool); 8] = [("File Name", 262, false), ("Q", 36, false), ("Size", 84, true), ("Status", 118, false), ("Time left", 96, false), ("Transfer rate", 96, true), ("Last Try Date", 126, false), ("Description", 130, false)];
 const CTX: [(i32, &str); 16] = [(OPEN, "Open"), (FOLDER, "Open folder"), (0, ""), (RESUME, "Resume"), (STOP, "Stop"), (AGAIN, "Download again"), (0, ""), (TO, "Add to queue"), (DEQUEUE, "Remove from queue"), (UP, "Move up in queue\tAlt+Up"), (DOWN, "Move down in queue\tAlt+Down"), (0, ""), (LIMIT, "Speed limit..."), (COPY, "Copy address"), (DELETE, "Delete\tDel"), (PROPS, "Properties")];
 const MENUS: [(&str, &[(i32, &str)]); 5] = [("&Tasks", &[(ADD, "&Add URL\tCtrl+N"), (TORRENT, "Add &torrent..."), (BATCH, "Add &batch download..."), (ADDCLIP, "Add links from &clipboard"), (GRAB, "Site &grabber..."), (0, ""), (IMPORT, "&Import..."), (EXPORT, "&Export..."), (0, ""), (EXIT, "E&xit")]), ("&File", &[(OPEN, "&Open"), (FOLDER, "Open &folder"), (0, ""), (RESUME, "&Resume"), (STOP, "&Stop"), (AGAIN, "Download a&gain"), (DELETE, "&Delete\tDel"), (0, ""), (LIMIT, "Speed &limit..."), (PROPS, "&Properties")]),
-    ("&Downloads", &[(STOPALL, "Stop &All"), (CLEAR, "&Delete Completed"), (0, ""), (SCHED, "&Queues and scheduler"), (STARTQ, "&Start Queue"), (STOPQ, "S&top Queue"), (0, ""), (OPTIONS, "&Options")]), ("&View", &[(FIND, "&Find\tCtrl+F"), (SIDE, "&Categories"), (DROPBOX, "&Drop target"), (0, ""), (SYSTEM, "Theme: match &Windows"), (LIGHT, "Theme: &Light"), (DARK, "Theme: &Dark")]), ("&Help", &[(ABOUT, "&About PDM")])];
+    ("&Downloads", &[(STOPALL, "Stop &All"), (CLEAR, "&Delete Completed"), (0, ""), (SCHED, "&Queues and scheduler"), (STARTQ, "&Start Queue"), (STOPQ, "S&top Queue"), (0, ""), (OPTIONS, "&Options")]), ("&View", &[(FIND, "&Find\tCtrl+F"), (SIDE, "&Categories"), (DROPBOX, "&Drop target"), (0, ""), (SYSTEM, "Theme: match &Windows"), (LIGHT, "Theme: &Light"), (DARK, "Theme: &Dark")]), ("&Help", &[(UPDATE, "Check for &updates..."), (0, ""), (ABOUT, "&About PDM")])];
 fn menu(items: &[(i32, &str)]) -> HMENU { unsafe { let m = CreatePopupMenu(); for (id, t) in items { if *id == 0 { AppendMenuW(m, MF_SEPARATOR, 0, null()); } else if *id == TO { AppendMenuW(m, MF_POPUP, CreatePopupMenu() as usize, w(t).as_ptr()); } else { AppendMenuW(m, MF_STRING, *id as usize, w(t).as_ptr()); } } m } }
 
 struct Row { item: Arc<Item>, cells: [String; 8], status: Status, part: f64, folder: bool }
 type Window = (Arc<Item>, Rc<Form>, Rc<Cell<bool>>);
-pub struct App { pub eng: Arc<Engine>, hwnd: Cell<HWND>, list: Cell<HWND>, tree: Cell<HWND>, tools: Cell<HWND>, ctx: Cell<HMENU>, traymenu: Cell<HMENU>, rows: RefCell<Vec<Row>>, sort: Cell<(i32, bool)>, side: Cell<i32>, side_on: Cell<bool>, drag: Cell<bool>, windows: RefCell<Vec<Window>>, offers: RefCell<VecDeque<Offer>>, search: Cell<HWND>, drop: Cell<HWND>, cats: RefCell<Vec<String>>, qs: RefCell<Vec<String>>, building: Cell<bool>, asking: Cell<bool>, quitting: Cell<bool>, told: Cell<bool>, clip: RefCell<String>, foot: RefCell<String>, tip: RefCell<String>, taskbar: Cell<u32> }
+pub struct App { pub eng: Arc<Engine>, hwnd: Cell<HWND>, list: Cell<HWND>, tree: Cell<HWND>, tools: Cell<HWND>, ctx: Cell<HMENU>, traymenu: Cell<HMENU>, rows: RefCell<Vec<Row>>, sort: Cell<(i32, bool)>, side: Cell<i32>, side_on: Cell<bool>, drag: Cell<bool>, windows: RefCell<Vec<Window>>, offers: RefCell<VecDeque<Offer>>, search: Cell<HWND>, drop: Cell<HWND>, cats: RefCell<Vec<String>>, qs: RefCell<Vec<String>>, building: Cell<bool>, asking: Cell<bool>, quitting: Cell<bool>, told: Cell<bool>, clip: RefCell<String>, foot: RefCell<String>, tip: RefCell<String>, taskbar: Cell<u32>, /** A new version to mention when the window is opened. */ news: RefCell<Option<update::News>> }
 thread_local! { static APP: RefCell<Option<Rc<App>>> = const { RefCell::new(None) }; }
 pub fn app() -> Option<Rc<App>> { APP.with_borrow(|a| a.clone()) }
 pub fn hwnd() -> HWND { app().map_or(null_mut(), |a| a.hwnd.get()) }
@@ -45,7 +45,7 @@ impl App {
     /// Creates the main window, hidden.
     pub fn create(eng: Arc<Engine>) -> Rc<App> {
         unsafe {
-            let c = eng.cfg(); set_theme(&c.theme); OleInitialize(null_mut()); let a = Rc::new(App { eng, hwnd: Cell::new(null_mut()), list: Cell::new(null_mut()), tree: Cell::new(null_mut()), tools: Cell::new(null_mut()), ctx: Cell::new(menu(&CTX)), traymenu: Cell::new(menu(&[(SHOW, "Open PDM"), (ADD, "Add URL"), (STARTQ, "Start Queue"), (STOPALL, "Stop All"), (0, ""), (EXIT, "Exit")])), rows: RefCell::default(), sort: Cell::new((-1, false)), side: Cell::new(s(204)), side_on: Cell::new(true), drag: Cell::new(false), windows: RefCell::default(), offers: RefCell::default(), search: Cell::new(null_mut()), drop: Cell::new(null_mut()), cats: RefCell::default(), qs: RefCell::default(), building: Cell::new(false), asking: Cell::new(false), quitting: Cell::new(false), told: Cell::new(false), clip: RefCell::default(), foot: RefCell::default(), tip: RefCell::default(), taskbar: Cell::new(RegisterWindowMessageW(w("TaskbarCreated").as_ptr())) });
+            let c = eng.cfg(); set_theme(&c.theme); OleInitialize(null_mut()); let a = Rc::new(App { eng, hwnd: Cell::new(null_mut()), list: Cell::new(null_mut()), tree: Cell::new(null_mut()), tools: Cell::new(null_mut()), ctx: Cell::new(menu(&CTX)), traymenu: Cell::new(menu(&[(SHOW, "Open PDM"), (ADD, "Add URL"), (STARTQ, "Start Queue"), (STOPALL, "Stop All"), (0, ""), (EXIT, "Exit")])), rows: RefCell::default(), sort: Cell::new((-1, false)), side: Cell::new(s(204)), side_on: Cell::new(true), drag: Cell::new(false), windows: RefCell::default(), offers: RefCell::default(), search: Cell::new(null_mut()), drop: Cell::new(null_mut()), cats: RefCell::default(), qs: RefCell::default(), building: Cell::new(false), asking: Cell::new(false), quitting: Cell::new(false), told: Cell::new(false), clip: RefCell::default(), foot: RefCell::default(), tip: RefCell::default(), taskbar: Cell::new(RegisterWindowMessageW(w("TaskbarCreated").as_ptr())), news: RefCell::default() });
             APP.set(Some(a.clone())); let mut k: WNDCLASSW = zeroed(); let n = w("PDMMain"); k.lpfnWndProc = Some(main_proc); k.hInstance = module(); k.lpszClassName = n.as_ptr(); k.hCursor = LoadCursorW(null_mut(), IDC_ARROW); k.hIcon = app_icon(true); RegisterClassW(&k);
             let bar = CreateMenu(); for (t, items) in MENUS { AppendMenuW(bar, MF_POPUP, menu(items) as usize, w(t).as_ptr()); } let mut r = rect(0, 0, s(1170), s(560)); AdjustWindowRectEx(&mut r, WS_OVERLAPPEDWINDOW, 1, 0);
             let h = CreateWindowExW(0, n.as_ptr(), w("PDM").as_ptr(), WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, 0, 0, r.right - r.left, r.bottom - r.top, null_mut(), bar, module(), null()); a.hwnd.set(h); send(h, WM_SETICON, ICON_SMALL as usize, app_icon(false) as isize); a.build(); a.restore(&c); a.skin();
@@ -141,6 +141,7 @@ impl App {
             OPEN => dialogs::open_file(h, &first.unwrap()), FOLDER => dialogs::open_folder(h, &first.unwrap()), PROPS => dialogs::properties(h, &self.eng, &v[0]), DEQUEUE => for i in &v { self.eng.dequeue(i); },
             COPY => { let t = v.iter().map(|i| i.get().url.clone()).collect::<Vec<_>>().join("\r\n"); *self.clip.borrow_mut() = t.clone(); dialogs::copy_text(&t); }
             AGAIN => { let d = first.unwrap(); if dialogs::ask(h, "Download again", &format!("{}\n\nStart this download over from the beginning?{}", d.file, if d.status == Status::Complete { " The file you already have is kept." } else { "" }), Some("Start over"), None).is_some() { self.eng.restart(&v[0]); if show { self.window(&v[0], true); } } }
+            UPDATE => { update::window(&self.eng, None); }
             ABOUT => dialogs::say(h, "About PDM", concat!("PDM ", env!("CARGO_PKG_VERSION"), "\nFast downloads, videos and torrents for Windows.\nFree and open source, under the MIT licence.")), _ => {}
         }
         if !self.quitting.get() { self.build_tree(); } self.pull();
@@ -192,7 +193,8 @@ impl App {
         }
     }
     pub fn drop_window(&self) -> HWND { self.drop.get() }
-    pub fn reveal(&self) { unsafe { let h = self.hwnd.get(); ShowWindow(h, if IsIconic(h) != 0 { SW_RESTORE } else { SW_SHOW }); SetForegroundWindow(h); } self.pull(); }
+    pub fn reveal(&self) { unsafe { let h = self.hwnd.get(); ShowWindow(h, if IsIconic(h) != 0 { SW_RESTORE } else { SW_SHOW }); SetForegroundWindow(h); } self.pull(); if let Some(n) = self.news.take() { update::window(&self.eng, Some(n)); } }
+    fn tell(&self, n: update::News) { if unsafe { IsWindowVisible(self.hwnd.get()) != 0 && IsIconic(self.hwnd.get()) == 0 } { update::window(&self.eng, Some(n)); } else { self.balloon("A new version of PDM is ready", &format!("Open PDM to update to {}.", n.version)); *self.news.borrow_mut() = Some(n); } }
 
     fn restore(&self, c: &Settings) {
         unsafe {
@@ -290,6 +292,7 @@ unsafe extern "system" fn main_proc(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> L
         ENDED => { a.ended(*Box::from_raw(l as *mut Arc<Item>)); return 0; }
         OFFER => { a.offer(*Box::from_raw(l as *mut Offer)); return 0; }
         DONE => { let (q, x) = *Box::from_raw(l as *mut (String, After)); a.queue_done(q, x); return 0; } SCANNED => { let (i, v) = *Box::from_raw(l as *mut (Arc<Item>, scan::Verdict)); a.scanned(i, v); return 0; }
+        NEWS => { a.tell(*Box::from_raw(l as *mut update::News)); return 0; }
         REVEAL => { a.reveal(); return 0; } NEXT => { a.next(); return 0; } PULL => { a.pull(); return 0; }
         DROPPED => { let t = *Box::from_raw(l as *mut String); let u = urls(&t); if let Some(p) = t.strip_prefix('\u{1}') { for p in p.lines().filter(|p| p.to_ascii_lowercase().ends_with(".torrent")).take(50) { a.offer(Offer::Torrent(p.into())); } } else if u.iter().any(|u| bt::is_magnet(u)) { for u in u { a.offer(if bt::is_magnet(&u) { Offer::Torrent(u) } else { Offer::File(Data { url: u, ..Default::default() }) }); } } else if u.len() > 1 { a.offer(Offer::Links(u.iter().map(|u| grab::Link::new(u, "", "")).collect(), Data::default())); } else if let Some(u) = u.into_iter().next() { a.offer(Offer::File(Data { url: u, ..Default::default() })); } return 0; }
         TRAY => { match l as u32 & 0xffff { WM_LBUTTONDBLCLK => a.reveal(), WM_RBUTTONUP => { let mut p = zeroed(); GetCursorPos(&mut p); a.popup(a.traymenu.get(), p); } _ => {} } return 0; }
@@ -337,6 +340,7 @@ pub fn run() -> i32 {
     if !init() { box_("Windows could not start PDM's display."); return 1; } let eng = match Engine::open(home) { Ok(e) => e, Err(e) => { box_(&format!("PDM can't use its settings folder:\n{}\n\n{e}", home.display())); return 1; } }; browser::refresh(home);
     let app = App::create(eng.clone()); let h = app.hwnd.get() as usize;
     browser::listen(&id, move |m| unsafe { let h = h as HWND; let give = |d: Offer| { let b = Box::into_raw(Box::new(d)); if PostMessageW(h, OFFER, 0, b as isize) == 0 { drop(Box::from_raw(b)); false } else { true } }; if m.starts_with('<') { return browser::parse(&m).is_some_and(give); } PostMessageW(h, REVEAL, 0, 0); if http::is_url(&m) || bt::is_magnet(&m) || is_torrent(&m) { give(offer_for(m)); } true });
+    update::carry_on(&eng); update::watch(&eng, h, NEWS);
     if min { app.first_min(); } else if !tray { app.first_show(); } if !url.is_empty() { let b = Box::into_raw(Box::new(offer_for(url))); unsafe { PostMessageW(h as HWND, OFFER, 0, b as isize); } }
     unsafe { let mut m = zeroed(); while GetMessageW(&mut m, null_mut(), 0, 0) > 0 { dispatch(&m); } } eng.close(); 0
 }

@@ -33,12 +33,13 @@ Fast downloads, videos and torrents for Windows, in one small program with a cla
 
 **Also**
 - Starts with Windows if you like: hidden in the tray, minimized on the taskbar, or with its window open.
+- Updates itself: PDM looks for a new version once a day and asks before installing it. Downloads pause for a moment and then carry on.
 - Virus scan of finished files with Windows Defender or your own scanner. It can be turned off in Options, More.
 - Site logins (encrypted for your Windows account), proxy, sounds, tray icon, and a floating drop target for links.
 
 ## Install
 
-Run `PDM-Setup`. It installs for your account only, adds shortcuts, and connects PDM to your browsers. To update, run a newer setup; your settings and downloads stay. To remove PDM, use Windows Settings, Apps.
+Run `PDM-Setup`. It installs for your account only, adds shortcuts, and connects PDM to your browsers. PDM tells you when there is a new version, or use Help, Check for updates; your settings and downloads stay. To remove PDM, use Windows Settings, Apps.
 
 The setup isn't signed with a paid certificate, so Windows may say it doesn't know the publisher. Choose More info, then Run anyway. You can compare the file with `SHA256SUMS.txt` on the release page first.
 
@@ -50,8 +51,9 @@ For unattended installs: `PDM-Setup.exe /S [/D=folder] [/STARTUP=tray|taskbar|wi
 
 ## Privacy and security
 
-PDM has no accounts, ads or tracking, and contacts only the servers your downloads come from.
+PDM has no accounts, ads or tracking. It contacts the servers your downloads come from, and once a day GitHub, to look for a new version. You can turn that off in Options, More.
 
+- Updates are signed with a key that is kept offline. PDM refuses anything that isn't signed with it, doesn't match, or is older than what you have.
 - The browser starts `PDM.exe` as a native messaging host, which passes downloads to the running program over a pipe that only your Windows account can open. No network port is used. The site's cookies come along; they are encrypted on disk and deleted when the download completes.
 - With torrents you connect directly to other people. They can see your internet address and what you are downloading, as with any torrent program. A proxy set in PDM is used for trackers only.
 - Names can't leave the download folder. Files that Windows acts on by itself (`desktop.ini`, `.lnk`, `.url`, `.library-ms` and similar) are saved with `.download` added. Rename them if you do want them.
@@ -79,7 +81,8 @@ Found a security problem? Please report it privately through the repository's Se
 
 - `build.cmd` makes everything a release needs in `dist`. It needs Rust 1.82 or later with the `x86_64-pc-windows-gnu` target. The only library used is `windows-sys`, Microsoft's bindings to Windows itself.
 - `run-tests.sh` (Git Bash) runs the engine against local servers that misbehave on purpose, and drives the real windows off-screen, saving screenshots to `target\shots`. Add `release` to test the optimised build.
-- `tests\setup-test.ps1` installs, updates and removes PDM in a temporary folder.
+- `tests\setup-test.ps1` installs, updates and removes PDM in a temporary folder. `tests\update-test.ps1` lets it update itself from a local server.
+- To publish your own builds with updates, run `release-key.ps1` once, and change the address in `src/update.rs`. `build.cmd` then makes a signed `update.txt` to attach to each release.
 - `node tests/extension-test.mjs` checks the extension in simulation, and `tests\browser-test.ps1 -Browser <path>` runs it in a throwaway profile of a real browser.
 
 | File | What it does |
@@ -90,7 +93,7 @@ Found a security problem? Please report it privately through the repository's Se
 | `src/bt.rs`, `src/swarm.rs`, `src/torrent.rs` | Torrents: files and links, the protocol, and running them as downloads. Written from the public BitTorrent specifications. |
 | `src/grab.rs` | Link lists, site grabber, batches, import and export |
 | `src/browser.rs`, `extension/` | The link to browsers |
-| `src/install.rs` | Setup and removal |
+| `src/install.rs`, `src/update.rs` | Setup, removal and signed updates |
 | `src/app.rs`, `src/dialogs.rs`, `src/tools.rs`, `src/ui.rs` | Windows |
 
 ## Licence

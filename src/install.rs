@@ -28,7 +28,7 @@ fn shortcut(exe: &Path, at: &Path) -> bool {
 
 /// Running copies of PDM: window, process and program file.
 fn copies() -> Vec<(HWND, u32, PathBuf)> { let mut v = vec![]; let mut h = null_mut(); unsafe { loop { h = FindWindowExW(null_mut(), h, w("PDMMain").as_ptr(), null()); if h.is_null() { return v; } let mut p = 0; GetWindowThreadProcessId(h, &mut p); if p != GetCurrentProcessId() { if let Some(i) = browser::image(p) { v.push((h, p, i.into())); } } } } }
-fn same(a: &Path, b: &Path) -> bool { let f = |p: &Path| fs::canonicalize(p).unwrap_or(p.into()).to_string_lossy().to_lowercase(); f(a) == f(b) }
+pub fn same(a: &Path, b: &Path) -> bool { let f = |p: &Path| fs::canonicalize(p).unwrap_or(p.into()).to_string_lossy().to_lowercase(); f(a) == f(b) }
 /// Asks a copy to exit the normal way, so it saves its list, and waits for it.
 fn exit(c: &(HWND, u32, PathBuf)) -> bool { unsafe { let p = OpenProcess(PROCESS_SYNCHRONIZE, 0, c.1); if p.is_null() { return true; } PostMessageW(c.0, WM_COMMAND, app::EXIT as usize, 0); let r = WaitForSingleObject(p, 20_000) == WAIT_OBJECT_0; CloseHandle(p); r } }
 
@@ -91,17 +91,18 @@ impl Handler for Wizard {
         20 => { if f.checked(21) { if let Some(e) = &*self.done.borrow() { let _ = Command::new(e).spawn(); } } f.end(OK); } _ => row(f, id, &self.list, &self.home) } }
 }
 pub fn wizard(home: &Path) -> Rc<Form> {
-    let p = Plan::default(); let old = installed().is_some(); let list = browsers(); let f = Form::new(null_mut(), "PDM Setup", (440, 372), false, true);
+    let p = Plan::default(); let old = installed().is_some(); let on = !old || browser::connected(home); let list = browsers(); let f = Form::new(null_mut(), "PDM Setup", (440, 372), false, true);
     f.page(0); f.label(8, &format!("{} PDM {VERSION}", if old { "Update to" } else { "Install" }), Ink::Text, (16, 14, 400, 26)); f.face(8, Face::Bold); f.label(9, "Fast downloads, videos and torrents. It takes a few seconds and doesn't need administrator rights.", Ink::Sub, (16, 42, 408, 40));
     f.label(9, "Install to", Ink::Text, (16, 92, 70, 24)); f.field(10, &p.dir.display().to_string(), 90, 92, 244, false); f.button(11, "Browse", 342, 90, 82);
     f.check(12, "Put a shortcut on the desktop", p.desktop, 16, 134, 400); let at = scan::startup(); f.check(13, "Start with Windows", at.is_some(), 16, 164, 150); f.combo(14, &scan::STARTS.map(|s| s.0), scan::STARTS[at.unwrap_or(0)].0, 176, 164, 200); f.enable(14, at.is_some());
-    f.check(15, "Take over downloads from my browsers", true, 16, 194, 400); f.check(16, "Open magnet links and .torrent files with PDM", false, 16, 224, 400); f.label(9, "PDM is free and open source. By installing it you accept the MIT licence.", Ink::Sub, (16, 268, 408, 40)); f.button(OK, "Install", 228, 328, 100);
+    f.check(15, "Take over downloads from my browsers", on, 16, 194, 400); f.check(16, "Open magnet links and .torrent files with PDM", false, 16, 224, 400); f.label(9, "PDM is free and open source. By installing it you accept the MIT licence.", Ink::Sub, (16, 268, 408, 40)); f.button(OK, "Install", 228, 328, 100);
     f.page(1); f.label(7, &format!("PDM {VERSION} is installed"), Ink::Good, (16, 14, 400, 26)); f.face(7, Face::Bold); f.label(9, &format!("One step is left for downloads from your browser. {HOW}"), Ink::Sub, (16, 42, 408, 76)); rows(&f, &list, 122); f.check(21, "Open PDM now", true, 16, 328, 200); f.button(20, "Finish", 328, 328, 96);
     f.page(-1); f.button(CANCEL, "Cancel", 336, 328, 88); f.handler(Wizard { home: home.into(), list, done: RefCell::default(), busy: Cell::new(false) }); f.show_page(0); f
 }
-/// Runs setup: with a window, or silently with /S, optionally with /D=folder and /STARTUP=tray, taskbar or window.
+/// Runs setup: with a window, or silently with /S, optionally with /D=folder and /STARTUP=tray, taskbar or window. /RESTART= opens PDM again the same way.
 pub fn setup(a: &[String], home: &Path) -> i32 {
-    if a.iter().any(|x| x.eq_ignore_ascii_case("/S") || x == "--quiet") { let mut p = Plan::default(); if let Some(d) = a.iter().find_map(|x| x.get(..3).filter(|k| k.eq_ignore_ascii_case("/D=")).map(|_| &x[3..])) { p.dir = d.into(); } if let Some(s) = a.iter().find_map(|x| x.to_ascii_lowercase().strip_prefix("/startup=").map(String::from)) { p.startup = ["tray", "taskbar", "window"].iter().position(|k| *k == s); } return match install(&p) { Ok(_) => 0, Err(_) => 1 }; }
+    if a.iter().any(|x| x.eq_ignore_ascii_case("/S") || x == "--quiet") { let mut p = Plan::default(); p.browsers = installed().is_none() || browser::connected(home); let opt = |k: &str| a.iter().find_map(|x| x.to_ascii_lowercase().strip_prefix(k).map(String::from)); let way = |s: String| ["tray", "taskbar", "window"].iter().position(|k| *k == s); if let Some(d) = a.iter().find_map(|x| x.get(..3).filter(|k| k.eq_ignore_ascii_case("/D=")).map(|_| &x[3..])) { p.dir = d.into(); } p.startup = opt("/startup=").and_then(way); let r = install(&p);
+        if let Some(i) = opt("/restart=").and_then(way) { let mut c = Command::new(p.dir.join("PDM.exe")); c.current_dir(windows_folder()); let s = scan::STARTS[i].1.trim(); if !s.is_empty() { c.arg(s); } let _ = c.spawn(); if let Err(e) = &r { say(null_mut(), "Update PDM", e); } } return r.is_err() as i32; }
     wizard(home).modal(null_mut()); 0
 }
 

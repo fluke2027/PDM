@@ -19,4 +19,5 @@ pub mod sys;
 pub mod tools;
 pub mod torrent;
 pub mod ui;
+pub mod update;
 pub mod xml;
