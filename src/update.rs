@@ -5,7 +5,8 @@ use std::{cell::{Cell, RefCell}, fs, path::Path, process::Command, ptr::{null, n
 use windows_sys::Win32::{Foundation::*, Security::Cryptography::*, UI::{Shell::ShellExecuteW, WindowsAndMessaging::*}};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION"); const KEY: &[u8; 64] = include_bytes!("../assets/release-key.pub"); const LARGEST: usize = 64 << 20;
-const NOTE: &str = "https://github.com/Pulkit2002/PDM/releases/latest/download/update.txt"; const PAGE: &str = "https://github.com/Pulkit2002/PDM/releases/tag/v";
+/// The project by its number, which stays the same when it or its owner is renamed, and by its present name in case that can't be looked up.
+const PROJECT: &str = "https://api.github.com/repositories/1512814021"; const NAMED: &str = "https://github.com/fluke2027/PDM";
 #[derive(Clone, Debug, PartialEq)] pub struct News { pub version: String, pub file: String, pub size: usize, pub sha: [u8; 32], /** Address of the note; the file is next to it. */ pub from: String }
 
 /// "1.2.3" as numbers, or None if it is anything else.
@@ -31,7 +32,13 @@ pub fn check(c: &Settings, note: &str, key: &[u8; 64], stop: &Arc<Stop>) -> Resu
 pub fn download(n: &News, c: &Settings, stop: &Arc<Stop>, seen: impl FnMut(usize)) -> Result<Vec<u8>, String> {
     let u = Url::parse(&n.from).and_then(|u| u.join(&n.file)).ok_or("The update has a bad address.")?; let b = fetch(&u.text(), c, n.size, stop, seen)?; if b.len() != n.size || sha256(&b) != n.sha { return Err("The downloaded update isn't the one PDM's developer signed, so it wasn't installed. Try again later.".into()); } Ok(b)
 }
-fn note() -> String { std::env::var("PDM_UPDATE_NOTE").unwrap_or(NOTE.into()) }   // for tests; the signature is checked all the same
+/// The project's address from GitHub's answer, if it is one.
+pub fn address(json: &str) -> Option<String> { let j = browser::Json::parse(json)?; let u = j.get("html_url").str(); let r = u.strip_prefix("https://github.com/")?; (r.split('/').count() == 2 && r.split('/').all(|p| !p.is_empty() && !p.starts_with('.') && p.bytes().all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c)))).then(|| u.to_string()) }
+fn note(c: &Settings, stop: &Arc<Stop>) -> String {
+    if let Ok(t) = std::env::var("PDM_UPDATE_NOTE") { return t; }   // for tests; the signature is checked all the same
+    let at = fetch(PROJECT, c, 256 << 10, stop, |_| {}).ok().and_then(|b| address(&String::from_utf8(b).ok()?)); format!("{}/releases/latest/download/update.txt", at.as_deref().unwrap_or(NAMED))
+}
+fn page(n: &News) -> String { format!("{}/releases/tag/v{}", n.from.split("/releases/").next().filter(|u| u.starts_with("https://github.com/")).unwrap_or(NAMED), n.version) }
 
 /// Whether this copy was put here by setup, which is what an update replaces.
 fn ours() -> bool { install::installed().is_some_and(|d| install::same(&d.join("PDM.exe"), &browser::exe())) }
@@ -48,7 +55,7 @@ pub fn sweep(temp: &Path) { for e in fs::read_dir(temp).into_iter().flatten().fl
 pub fn watch(eng: &Arc<Engine>, h: usize, msg: u32) {
     let e = Arc::downgrade(eng); let _ = std::thread::Builder::new().name("updates".into()).stack_size(256 << 10).spawn(move || { let mut first = true; loop {
         std::thread::sleep(Duration::from_secs(if first { 25 } else { 1800 })); let Some(e) = e.upgrade() else { return }; if first { sweep(&std::env::temp_dir()); first = false; } let c = e.cfg(); if !c.update_on || (0..86_400).contains(&(now() - c.update_last)) { continue; }
-        if let Ok(n) = check(&c, &note(), KEY, &Default::default()) { e.configure(|c| c.update_last = now()); if let Some(n) = n.filter(|n| n.version != c.update_skip) { let b = Box::into_raw(Box::new(n)); unsafe { if PostMessageW(h as HWND, msg, 0, b as isize) == 0 { drop(Box::from_raw(b)); } } } }
+        if let Ok(n) = check(&c, &note(&c, &Default::default()), KEY, &Default::default()) { e.configure(|c| c.update_last = now()); if let Some(n) = n.filter(|n| n.version != c.update_skip) { let b = Box::into_raw(Box::new(n)); unsafe { if PostMessageW(h as HWND, msg, 0, b as isize) == 0 { drop(Box::from_raw(b)); } } } }
     } });
 }
 
@@ -66,11 +73,11 @@ impl Win {
     }
 }
 impl Handler for Win {
-    fn opened(&self, f: &Rc<Form>) { self.look(f); f.timer(100); if matches!(*self.step.lock().unwrap(), Step::Checking) { let (c, s, t) = (self.eng.cfg(), self.step.clone(), self.stop.clone()); let _ = std::thread::Builder::new().stack_size(256 << 10).spawn(move || { let r = check(&c, &note(), KEY, &t); *s.lock().unwrap() = match r { Ok(Some(n)) => Step::Found(n), Ok(None) => Step::Latest, Err(e) => Step::Failed(e) }; }); } }
+    fn opened(&self, f: &Rc<Form>) { self.look(f); f.timer(100); if matches!(*self.step.lock().unwrap(), Step::Checking) { let (c, s, t) = (self.eng.cfg(), self.step.clone(), self.stop.clone()); let _ = std::thread::Builder::new().stack_size(256 << 10).spawn(move || { let r = check(&c, &note(&c, &t), KEY, &t); *s.lock().unwrap() = match r { Ok(Some(n)) => Step::Found(n), Ok(None) => Step::Latest, Err(e) => Step::Failed(e) }; }); } }
     fn tick(&self, f: &Rc<Form>) { self.look(f); }
-    fn command(&self, f: &Rc<Form>, id: i32, code: u32) { if code != 0 { return; } let n = self.news.borrow().clone(); let page = |v: &str| unsafe { ShellExecuteW(f.hwnd(), null(), w(&format!("{PAGE}{v}")).as_ptr(), null(), null(), SW_SHOWNORMAL); }; match (id, n) {
-        (11, Some(n)) => page(&n.version), (CANCEL, Some(n)) if f.checked(12) => self.eng.configure(|c| c.update_skip = n.version),
-        (OK, Some(n)) => { if !ours() { page(&n.version); return f.end(OK); } *self.step.lock().unwrap() = Step::Loading(n.clone()); let (c, s, t, g) = (self.eng.cfg(), self.step.clone(), self.stop.clone(), self.got.clone()); let _ = std::thread::Builder::new().stack_size(512 << 10).spawn(move || { let r = download(&n, &c, &t, |k| g.store(k as u32, Relaxed)); *s.lock().unwrap() = match r { Ok(b) => Step::Ready(b), Err(e) => Step::Failed(e) }; }); self.look(f); } _ => {} } }
+    fn command(&self, f: &Rc<Form>, id: i32, code: u32) { if code != 0 { return; } let n = self.news.borrow().clone(); let page = |n: &News| unsafe { ShellExecuteW(f.hwnd(), null(), w(&page(n)).as_ptr(), null(), null(), SW_SHOWNORMAL); }; match (id, n) {
+        (11, Some(n)) => page(&n), (CANCEL, Some(n)) if f.checked(12) => self.eng.configure(|c| c.update_skip = n.version),
+        (OK, Some(n)) => { if !ours() { page(&n); return f.end(OK); } *self.step.lock().unwrap() = Step::Loading(n.clone()); let (c, s, t, g) = (self.eng.cfg(), self.step.clone(), self.stop.clone(), self.got.clone()); let _ = std::thread::Builder::new().stack_size(512 << 10).spawn(move || { let r = download(&n, &c, &t, |k| g.store(k as u32, Relaxed)); *s.lock().unwrap() = match r { Ok(b) => Step::Ready(b), Err(e) => Step::Failed(e) }; }); self.look(f); } _ => {} } }
     fn closed(&self, _: &Form) { self.stop.stop(); }
 }
 /// Shows a new version, or looks for one if `n` is None.
