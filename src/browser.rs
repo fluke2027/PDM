@@ -109,14 +109,16 @@ fn launch() -> bool {
 /// One message in, one answer out, as the browser expects.
 pub fn host(id: &str, home: &Path) -> i32 {
     let mut n = [0; 4]; let mut i = io::stdin().lock(); if i.read_exact(&mut n).is_err() { return 1; } let n = u32::from_le_bytes(n) as usize; if n == 0 || n > 4 << 20 { return 1; } let mut b = vec![0; n]; if i.read_exact(&mut b).is_err() { return 1; }
-    let mut extra = String::new(); let err = match String::from_utf8(b).ok().and_then(|s| Json::parse(&s)) { None => Some("Bad request."), Some(m) => match m.get("type").str() { "ping" => { extra = format!(r#","version":"{}""#, env!("CARGO_PKG_VERSION")); None } "rules" => { extra = rules(home); None } "download" | "video" | "links" => take(id, &m), _ => Some("Unknown request.") } };
+    let mut extra = String::new(); let err = match String::from_utf8(b).ok().and_then(|s| Json::parse(&s)) { None => Some("Bad request."), Some(m) => match m.get("type").str() { "ping" => { extra = format!(r#","version":"{}""#, env!("CARGO_PKG_VERSION")); None } "rules" => { refresh(home); extra = rules(home); None } "download" | "video" | "links" => take(id, &m), _ => Some("Unknown request.") } };
     let a = err.map_or(format!(r#"{{"ok":true{extra}}}"#), |e| format!(r#"{{"ok":false,"error":"{e}"}}"#)); let mut o = io::stdout().lock(); let mut out = (a.len() as u32).to_le_bytes().to_vec(); out.extend(a.as_bytes()); let _ = o.write_all(&out); let _ = o.flush(); 0
 }
 fn quote(s: &str) -> String { let mut o = String::from("\""); for c in s.chars() { match c { '"' | '\\' => { o.push('\\'); o.push(c); } c if c < ' ' => o += &format!("\\u{:04x}", c as u32), c => o.push(c) } } o.push('"'); o }
 /// The capture rules from Options, for the extension.
 fn rules(home: &Path) -> String {
     let mut c = crate::config::Settings::default(); if let Some(x) = fs::read_to_string(home.join("settings.xml")).ok().and_then(|t| Node::parse(&t)) { c.load(&x); }
-    format!(r#","version":"{}","types":{},"minMB":{},"skip":{},"key":{},"video":{}"#, env!("CARGO_PKG_VERSION"), quote(&c.capture_types), c.capture_from_mb, quote(&c.capture_skip), quote(&c.skip_key), c.video_button)
+    // The extensions of 1.1 and 1.2 restart themselves in the middle of a download when "version" is newer than theirs, so it stays at 1.2.0.
+    // They are replaced when the browser starts next. Later ones look at "current" and choose a quiet moment.
+    format!(r#","version":"1.2.0","current":"{}","types":{},"minMB":{},"skip":{},"key":{},"video":{}"#, env!("CARGO_PKG_VERSION"), quote(&c.capture_types), c.capture_from_mb, quote(&c.capture_skip), quote(&c.skip_key), c.video_button)
 }
 fn take(id: &str, m: &Json) -> Option<&'static str> {
     let mut x = Node::new(match m.get("type").str() { "video" => "video", "links" => "links", _ => "capture" }); x.set("kind", m.get("kind").str()).set("url", m.get("url").str()).set("ref", m.get("referrer").str()).set("name", m.get("filename").str()).set("ua", m.get("userAgent").str()).set("size", if let Json::Num(n) = m.get("size") { *n as i64 } else { -1 });

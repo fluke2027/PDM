@@ -8,14 +8,19 @@ const under = (host, sites) => sites.some(s => host === s || host.endsWith("." +
 const native = m => chrome.runtime.sendNativeMessage(HOST, m);
 function mark(ok) { chrome.action.setBadgeText({ text: ok ? "" : "!" }); if (!ok) chrome.action.setBadgeBackgroundColor({ color: "#c0362c" }); }
 
+// ---- staying up to date ----
+// PDM updates this extension's files. Loading them restarts the extension, so that waits until nothing is being handed to PDM;
+// otherwise the browser would keep the download that happened to be on its way. Once per version, so it can't loop.
+let busy = 0, fresh = "";
+async function during(f) { busy++; try { return await f(); } finally { busy--; renew(); } }
+function renew() { if (fresh && !busy) setTimeout(async () => { if (busy || !fresh) return; const v = fresh; fresh = ""; await chrome.storage.local.set({ tried: v }); if (busy) fresh = v; else chrome.runtime.reload(); }, 1500); }
+
 // ---- rules from PDM's Options ----
 async function rules() {
   try {
     const r = await native({ type: "rules" }); if (!r || !r.ok) throw 0;
     await chrome.storage.local.set({ rules: { types: r.types, minMB: r.minMB, skip: r.skip, key: r.key, video: r.video } });
-    // PDM keeps this extension's files up to date; load them when it has been updated. Once per version, so it can't loop.
-    const { tried } = await chrome.storage.local.get("tried");
-    if (r.version !== chrome.runtime.getManifest().version && tried !== r.version) { await chrome.storage.local.set({ tried: r.version }); chrome.runtime.reload(); }
+    const { tried } = await chrome.storage.local.get("tried"), now = r.current; if (now && now !== chrome.runtime.getManifest().version && tried !== now) { fresh = now; renew(); }
     return r;
   } catch { return null; }
 }
@@ -52,7 +57,7 @@ async function wants(item, name) {
   return words(r.types).includes(ext) || Math.max(item.totalBytes, item.fileSize) >= Math.max(r.minMB, 0) * 1048576 && r.minMB > 0;
 }
 chrome.downloads.onDeterminingFilename.addListener((item, suggest) => {
-  (async () => {
+  during(async () => {
     try {
       const name = item.filename.split(/[\\/]/).pop();
       if (await wants(item, name)) {
@@ -62,7 +67,7 @@ chrome.downloads.onDeterminingFilename.addListener((item, suggest) => {
       }
     } catch (e) { console.warn(e); }
     try { suggest(); } catch { /* already cancelled */ }
-  })();
+  });
   return true;
 });
 
@@ -120,10 +125,10 @@ chrome.runtime.onInstalled.addListener(() => {
   rules();
 });
 chrome.runtime.onStartup.addListener(rules);
-chrome.contextMenus.onClicked.addListener(async (info, tab) => {
+chrome.contextMenus.onClicked.addListener((info, tab) => during(async () => {
   if (info.menuItemId !== "get") return allLinks(tab, info.menuItemId === "sel");
   const url = info.linkUrl || info.srcUrl; if ((isWeb(url) || isMagnet(url)) && !(tab && tab.incognito)) await send("download", { url, referrer: info.frameUrl || info.pageUrl, filename: "", size: -1 }, [url]); else mark(false);
-});
+}));
 chrome.runtime.onMessage.addListener((m, from, reply) => {
   const work = {
     skip: async () => { skipUntil = Date.now() + 4000; },
@@ -134,5 +139,5 @@ chrome.runtime.onMessage.addListener((m, from, reply) => {
     popupLinks: async () => allLinks(await chrome.tabs.get(m.tab), false),
   }[m.type]; if (!work) return;
   // Only PDM's own popup may ask about other tabs, never a web page's frame.
-  if (m.type.startsWith("popup") && !(from.url || "").startsWith(chrome.runtime.getURL(""))) return; work().then(reply, () => reply(null)); return true;
+  if (m.type.startsWith("popup") && !(from.url || "").startsWith(chrome.runtime.getURL(""))) return; during(work).then(reply, () => reply(null)); return true;
 });
