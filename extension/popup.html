@@ -1,0 +1,15 @@
+<!doctype html><meta charset="utf-8"><title>PDM</title>
+<style>
+:root{color-scheme:light dark;--bg:#f5f6f8;--fg:#1d1f23;--sub:#5c636e;--line:#cbd0d8;--hov:#e4ebf3;--ac:#1769b5;--ok:#1b8a4b;--bad:#c0362c}
+@media(prefers-color-scheme:dark){:root{--bg:#202124;--fg:#e8eaed;--sub:#a0a6ae;--line:#43464c;--hov:#383b41;--ac:#4c9fe8;--ok:#5cc98a;--bad:#f28b82}}
+body{width:290px;margin:0;padding:14px 16px;background:var(--bg);color:var(--fg);font:13px/1.45 "Segoe UI",system-ui,sans-serif}
+h1{font-size:14px;margin:0 0 2px}#state{margin:0 0 10px;color:var(--sub)}#state.ok{color:var(--ok)}#state.bad{color:var(--bad)}
+label{display:flex;gap:9px;align-items:start;padding:5px 0}input{accent-color:var(--ac);margin:2px 0 0;width:15px;height:15px;flex:none}#site{overflow-wrap:anywhere}
+#videos,#more{border-top:1px solid var(--line);margin-top:8px;padding-top:8px}button{display:block;width:100%;margin:0 0 4px;padding:7px 9px;border:1px solid var(--line);border-radius:5px;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}button:hover{background:var(--hov)}small{display:block;color:var(--sub);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+</style>
+<h1>PDM</h1><p id="state">Checking...</p>
+<label><input type="checkbox" id="on"><span>Send downloads to PDM</span></label>
+<label id="row" hidden><input type="checkbox" id="skip"><span>Leave downloads from <b id="site"></b> to the browser</span></label>
+<div id="videos" hidden></div>
+<div id="more" hidden><button id="links">Download all links on this page</button></div>
+<script src="popup.js"></script>

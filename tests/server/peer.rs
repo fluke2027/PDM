@@ -1,0 +1,46 @@
+//! An independent little torrent peer, tracker and DHT node for the tests.
+use pdm::bt::{Ben, Sha1};
+use std::{io::{Read, Write}, net::{SocketAddr, TcpListener, TcpStream, UdpSocket}, sync::{atomic::{AtomicUsize, Ordering::*}, Arc}, thread, time::{Duration, Instant}};
+
+#[derive(Clone)] pub struct Made { pub info: Vec<u8>, pub hash: [u8; 20], pub data: Arc<Vec<u8>>, pub piece: usize, pub pieces: usize }
+/// Builds a torrent. One file with an empty path makes a single-file torrent.
+pub fn make(name: &str, files: &[(&str, &[u8])], piece: usize) -> Made {
+    let data: Vec<u8> = files.iter().flat_map(|f| f.1.iter().copied()).collect(); let s = |x: &str| Ben::Str(x.as_bytes().to_vec()); let sums: Vec<u8> = data.chunks(piece).flat_map(Sha1::of).collect(); let mut v = vec![("name", s(name)), ("piece length", Ben::Int(piece as i64)), ("pieces", Ben::Str(sums))];
+    if files.len() == 1 && files[0].0.is_empty() { v.push(("length", Ben::Int(data.len() as i64))); } else { v.push(("files", Ben::List(files.iter().map(|(p, d)| { let mut x = vec![("length", Ben::Int(d.len() as i64)), ("path", Ben::List(p.split('/').map(s).collect()))]; if p.starts_with(".pad") { x.push(("attr", s("p"))); } Ben::dict(x) }).collect()))); }
+    let info = Ben::dict(v).bytes(); Made { hash: Sha1::of(&info), pieces: data.len().div_ceil(piece), info, data: Arc::new(data), piece }
+}
+impl Made { pub fn file(&self, tracker: &str) -> Vec<u8> { let mut o = b"d8:announce".to_vec(); o.extend(format!("{}:{tracker}", tracker.len()).bytes()); o.extend(b"4:info"); o.extend(&self.info); o.push(b'e'); o }
+    pub fn magnet(&self, tracker: &str) -> String { let mut s = format!("magnet:?xt=urn:btih:{}", pdm::bt::hex(&self.hash)); if !tracker.is_empty() { s += &format!("&tr={}", tracker.replace(':', "%3A").replace('/', "%2F")); } s } }
+#[derive(Clone, Copy, PartialEq)] pub enum Mood { Good, /** Sends wrong data. */ Corrupt, /** Takes requests and never answers. */ Stall, /** Announces pieces one by one. */ Haves, /** Speaks nonsense. */ Mad, /** Claims a wrong description size, then says nothing. */ Liar, Slow }
+pub struct Seeder { pub port: u16, pub blocks: AtomicUsize, pub met: AtomicUsize }
+fn frame(c: &mut TcpStream, id: u8, b: &[u8]) -> std::io::Result<()> { let mut m = (b.len() as u32 + 1).to_be_bytes().to_vec(); m.push(id); m.extend(b); c.write_all(&m) }
+fn next(c: &mut TcpStream) -> std::io::Result<Option<(u8, Vec<u8>)>> { let mut n = [0; 4]; c.read_exact(&mut n)?; let n = u32::from_be_bytes(n) as usize; if n == 0 { return Ok(None); } assert!(n < 1 << 20, "oversized message"); let mut b = vec![0; n]; c.read_exact(&mut b)?; let id = b.remove(0); Ok(Some((id, b))) }
+fn at(b: &[u8], i: usize) -> usize { u32::from_be_bytes(b[i..i + 4].try_into().unwrap()) as usize }
+impl Seeder {
+    pub fn new(m: &Made, mood: Mood) -> Arc<Seeder> { let l = TcpListener::bind("127.0.0.1:0").unwrap(); let s = Arc::new(Seeder { port: l.local_addr().unwrap().port(), blocks: AtomicUsize::new(0), met: AtomicUsize::new(0) }); let (t, m) = (s.clone(), m.clone()); thread::spawn(move || for c in l.incoming().flatten() { let (t, m) = (t.clone(), m.clone()); thread::spawn(move || { let _ = t.serve(c, &m, mood); }); }); s }
+    fn serve(&self, mut c: TcpStream, m: &Made, mood: Mood) -> std::io::Result<()> {
+        let mut h = [0; 68]; c.read_exact(&mut h)?; if h[..20] != *b"\x13BitTorrent protocol" || h[28..48] != m.hash { return Ok(()); } self.met.fetch_add(1, Relaxed); let mut r = b"\x13BitTorrent protocol\0\0\0\0\0\x10\0\0".to_vec(); r.extend(m.hash); r.extend(b"-qB5000-testtesttest"); c.write_all(&r)?;
+        if mood == Mood::Mad { let x = super::noise(3000, 5); c.write_all(&[0, 0, 0, 2, 5, 255])?; frame(&mut c, 20, &x)?; frame(&mut c, 4, &[0, 0, 0])?; frame(&mut c, 7, &x)?; c.write_all(&x)?; return Ok(()); }
+        let mut e = vec![0]; Ben::dict(vec![("m", Ben::dict(vec![("ut_metadata", Ben::Int(9))])), ("metadata_size", Ben::Int(if mood == Mood::Liar { 900_000 } else { m.info.len() as i64 }))]).write(&mut e); frame(&mut c, 20, &e)?;
+        if mood == Mood::Haves { for i in 0..m.pieces as u32 { frame(&mut c, 4, &i.to_be_bytes())?; } } else { let mut b = vec![0u8; m.pieces.div_ceil(8)]; for i in 0..m.pieces { b[i / 8] |= 128 >> (i % 8); } frame(&mut c, 5, &b)?; }
+        while let Ok(x) = next(&mut c) { let Some((id, b)) = x else { continue }; match id {
+            2 => frame(&mut c, 1, &[])?, 6 => { let (i, o, n) = (at(&b, 0), at(&b, 4), at(&b, 8)); assert!(n <= 16384 && i < m.pieces, "bad request"); if mood == Mood::Stall { continue; } if mood == Mood::Slow { thread::sleep(Duration::from_millis(12)); } let a = i * m.piece + o; let mut d = b[..8].to_vec(); d.extend(&m.data[a..a + n]); if mood == Mood::Corrupt { d[20] ^= 1; } self.blocks.fetch_add(1, Relaxed); frame(&mut c, 7, &d)?; }
+            20 if mood == Mood::Liar => {}
+            20 if b[0] == 9 => { let (d, _) = Ben::read(&b[1..]).unwrap(); let i = d.get("piece").unwrap().int().unwrap() as usize; let mut o = vec![2]; Ben::dict(vec![("msg_type", Ben::Int(1)), ("piece", Ben::Int(i as i64)), ("total_size", Ben::Int(m.info.len() as i64))]).write(&mut o); o.extend(m.info.chunks(16384).nth(i).unwrap()); frame(&mut c, 20, &o)?; } _ => {} } } Ok(())
+    }
+}
+/// Downloads everything from one peer and returns the data, checking every piece.
+pub fn fetch(to: SocketAddr, m: &Made) -> Result<Vec<u8>, String> {
+    let e = |e: std::io::Error| e.to_string(); let mut c = TcpStream::connect(to).map_err(e)?; c.set_read_timeout(Some(Duration::from_secs(15))).map_err(e)?; let mut h = b"\x13BitTorrent protocol\0\0\0\0\0\0\0\0".to_vec(); h.extend(m.hash); h.extend(b"-TR4000-leecherleech"); c.write_all(&h).map_err(e)?; let mut r = [0; 68]; c.read_exact(&mut r).map_err(e)?; if r[28..48] != m.hash { return Err("wrong torrent".into()); }
+    let (mut out, mut bits, mut open) = (vec![], vec![], false); frame(&mut c, 2, &[]).map_err(e)?; while !open || bits.is_empty() { match next(&mut c).map_err(e)? { Some((1, _)) => open = true, Some((5, b)) => bits = b, _ => {} } }
+    for i in 0..m.pieces { if bits[i / 8] >> (7 - i % 8) & 1 == 0 { return Err(format!("piece {i} missing")); } let n = m.piece.min(m.data.len() - i * m.piece); let mut p = vec![]; while p.len() < n { let k = 16384.min(n - p.len()); let mut q = (i as u32).to_be_bytes().to_vec(); q.extend((p.len() as u32).to_be_bytes()); q.extend((k as u32).to_be_bytes()); frame(&mut c, 6, &q).map_err(e)?; loop { if let Some((7, b)) = next(&mut c).map_err(e)? { assert!(at(&b, 0) == i && at(&b, 4) == p.len() && b.len() == k + 8); p.extend(&b[8..]); break; } } } if Sha1::of(&p) != Sha1::of(&m.data[i * m.piece..i * m.piece + n]) { return Err(format!("piece {i} wrong")); } out.extend(p); } Ok(out)
+}
+pub fn addrs(ports: &[u16]) -> Vec<u8> { ports.iter().flat_map(|p| [127, 0, 0, 1, (p >> 8) as u8, *p as u8]).collect() }
+pub fn answer(ports: &[u16]) -> Vec<u8> { Ben::dict(vec![("interval", Ben::Int(1800)), ("peers", Ben::Str(addrs(ports)))]).bytes() }
+/// A tracker that speaks UDP. It ignores the first packet, as real networks sometimes do.
+pub fn udp_tracker(hash: [u8; 20], ports: Vec<u16>) -> u16 { let k = UdpSocket::bind("127.0.0.1:0").unwrap(); let port = k.local_addr().unwrap().port(); thread::spawn(move || { let mut b = [0; 500]; let mut n = 0; while let Ok((len, from)) = k.recv_from(&mut b) { n += 1; if n == 1 { continue; } let mut r = vec![]; if len == 16 && b[..8] == 0x41727101980u64.to_be_bytes() { r.extend([0; 4]); r.extend(&b[12..16]); r.extend(b"connect8"); } else if len == 98 && b[..8] == *b"connect8" && b[16..36] == hash { r.extend([0, 0, 0, 1]); r.extend(&b[12..16]); r.extend([0, 0, 7, 8, 0, 0, 0, 1, 0, 0, 0, 1]); r.extend(addrs(&ports)); } let _ = k.send_to(&r, from); } }); port }
+/// Two DHT nodes: the first only knows the second, and the second knows who has the torrent.
+pub fn dht(hash: [u8; 20], peers: Vec<u16>) -> u16 {
+    let node = move |id: u8, next: Option<u16>, peers: Vec<u16>| { let k = UdpSocket::bind("127.0.0.1:0").unwrap(); let port = k.local_addr().unwrap().port(); thread::spawn(move || { let mut b = [0; 1500]; while let Ok((n, from)) = k.recv_from(&mut b) { let Some((d, _)) = Ben::read(&b[..n]) else { continue }; let a = d.get("a").unwrap(); if a.get("info_hash").and_then(|h| h.str()) != Some(&hash) { continue; } assert!(d.get("q").unwrap().str() == Some(b"get_peers") && a.get("id").unwrap().str().unwrap().len() == 20 && d.get("ro").unwrap().int() == Some(1)); let mut r = vec![("id", Ben::Str(vec![id; 20]))]; if let Some(p) = next { let mut v = vec![id + 1; 20]; v.extend(addrs(&[p])); r.push(("nodes", Ben::Str(v))); } if !peers.is_empty() { r.push(("values", Ben::List(peers.iter().map(|p| Ben::Str(addrs(&[*p]))).collect()))); } let m = Ben::dict(vec![("r", Ben::dict(r)), ("t", d.get("t").unwrap().clone()), ("y", Ben::Str(b"r".to_vec()))]); let _ = k.send_to(b"garbage", from); let _ = k.send_to(&m.bytes(), from); } }); port }; let b = node(2, None, peers); node(1, Some(b), vec![])
+}
+pub fn soon(w: &str, ms: u64, mut f: impl FnMut() -> bool) { let t = Instant::now(); while t.elapsed() < Duration::from_millis(ms) { if f() { return; } thread::sleep(Duration::from_millis(10)); } panic!("never happened: {w}"); }

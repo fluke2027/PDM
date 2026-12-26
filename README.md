@@ -1,0 +1,98 @@
+# PDM
+
+Fast downloads, videos and torrents for Windows, in one small program with a classic layout and dark mode.
+
+**[Download PDM-Setup.exe](../../releases/latest)** (Windows 10 or 11, 64-bit, under 2 MB, no administrator rights needed)
+
+![Main window](docs/main-dark.png)
+
+## Features
+
+**Downloading**
+- Up to 32 connections per file. Idle connections take over work from slow ones.
+- HTTP, HTTPS and FTP, with pause and resume, even after a restart, crash or lost connection.
+- Streaming video (HLS and DASH) with a choice of quality. [FFmpeg](https://ffmpeg.org) is used to join sound and picture.
+- Batch downloads (`episode*.mkv`), a site grabber, and import and export of lists, including `.ef2` files.
+
+**Torrents**
+- `.torrent` files and magnet links: add them from the menu, by dragging, from the clipboard or from the browser. Choose which files you want.
+- Finds people through trackers, DHT and each other. Every piece is checked, and people who send bad data are dropped.
+- Shares finished torrents until a ratio you choose, with an upload limit. Sharing can be turned off.
+
+![A torrent downloading](docs/torrent-progress.png)
+
+**Organising**
+- Your own categories, each with its file types and folder. Search with Ctrl+F.
+- Several queues, each with an order, a schedule (weekdays or a single date) and something to do afterwards: exit, sleep or shut down, with 60 seconds to cancel.
+- Speed limits for everything or one download, and a data limit such as 5 GB every 4 hours.
+
+**Browser** (Chrome, Edge, Brave and other Chromium browsers)
+- Takes over downloads, including ones that need a login. Hold Alt while clicking to leave one to the browser.
+- A download button on videos, and "Download all links" in the right-click menu.
+- Choose in Options which file types, sizes and sites it applies to.
+
+**Also**
+- Starts with Windows if you like: hidden in the tray, minimized on the taskbar, or with its window open.
+- Virus scan of finished files with Windows Defender or your own scanner. It can be turned off in Options, More.
+- Site logins (encrypted for your Windows account), proxy, sounds, tray icon, and a floating drop target for links.
+
+## Install
+
+Run `PDM-Setup`. It installs for your account only, adds shortcuts, and connects PDM to your browsers. To update, run a newer setup; your settings and downloads stay. To remove PDM, use Windows Settings, Apps.
+
+The setup isn't signed with a paid certificate, so Windows may say it doesn't know the publisher. Choose More info, then Run anyway. You can compare the file with `SHA256SUMS.txt` on the release page first.
+
+**Adding the browser extension.** Browsers let only you add an extension that isn't from their store. At the end, setup shows your browsers with a button each, which opens a short guide in that browser. You can come back to it in Options, Browser, Add to a browser.
+
+`PDM.exe` on the release page is the same program without setup, if you'd rather keep it in a folder of your own.
+
+For unattended installs: `PDM-Setup.exe /S [/D=folder] [/STARTUP=tray|taskbar|window]`.
+
+## Privacy and security
+
+PDM has no accounts, ads or tracking, and contacts only the servers your downloads come from.
+
+- The browser starts `PDM.exe` as a native messaging host, which passes downloads to the running program over a pipe that only your Windows account can open. No network port is used. The site's cookies come along; they are encrypted on disk and deleted when the download completes.
+- With torrents you connect directly to other people. They can see your internet address and what you are downloading, as with any torrent program. A proxy set in PDM is used for trackers only.
+- Names can't leave the download folder. Files that Windows acts on by itself (`desktop.ini`, `.lnk`, `.url`, `.library-ms` and similar) are saved with `.download` added. Rename them if you do want them.
+- Every downloaded file is marked as coming from the internet, so SmartScreen and Office stay careful with it.
+- Logins only go to the exact server they were given for, or its https version. Cookies go to their own site, and other sites don't see the address of the page you came from.
+- Certificates are always checked, and TLS 1.2 is the oldest version accepted.
+- Torrent trackers and video playlists from the internet can't send PDM to your PC or local network.
+- FFmpeg may only read the pieces PDM gives it, as sound or picture. Keep FFmpeg itself up to date too.
+- Windows' own files are only loaded from the Windows folder, never from the folder PDM or a download is in.
+
+Found a security problem? Please report it privately through the repository's Security tab.
+
+## What it doesn't do
+
+- Copy-protected video (Netflix and similar), live streams, and YouTube.
+- Firefox.
+- FTP over TLS, and SOCKS proxies.
+- Torrents that exist only in the newer v2 format, encrypted torrent connections, µTP, and opening a port on your router. Sharing works best if you allow incoming connections in Options, Torrents.
+
+## Command line
+
+`PDM.exe [--tray | --min] [--home folder] [link, magnet link or .torrent file]`. Options after a link are ignored. Settings and the list are kept in `%APPDATA%\PDM`, or the `--home` folder.
+
+## Build and test
+
+- `build.cmd` makes everything a release needs in `dist`. It needs Rust 1.82 or later with the `x86_64-pc-windows-gnu` target. The only library used is `windows-sys`, Microsoft's bindings to Windows itself.
+- `run-tests.sh` (Git Bash) runs the engine against local servers that misbehave on purpose, and drives the real windows off-screen, saving screenshots to `target\shots`. Add `release` to test the optimised build.
+- `tests\setup-test.ps1` installs, updates and removes PDM in a temporary folder.
+- `node tests/extension-test.mjs` checks the extension in simulation, and `tests\browser-test.ps1 -Browser <path>` runs it in a throwaway profile of a real browser.
+
+| File | What it does |
+|---|---|
+| `src/engine.rs` | Downloads, queues, schedules, limits, saving |
+| `src/http.rs`, `src/ftp.rs`, `src/net.rs` | Connections |
+| `src/media.rs`, `src/stream.rs` | Streaming video |
+| `src/bt.rs`, `src/swarm.rs`, `src/torrent.rs` | Torrents: files and links, the protocol, and running them as downloads. Written from the public BitTorrent specifications. |
+| `src/grab.rs` | Link lists, site grabber, batches, import and export |
+| `src/browser.rs`, `extension/` | The link to browsers |
+| `src/install.rs` | Setup and removal |
+| `src/app.rs`, `src/dialogs.rs`, `src/tools.rs`, `src/ui.rs` | Windows |
+
+## Licence
+
+MIT
