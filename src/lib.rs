@@ -12,6 +12,7 @@ pub mod http;
 pub mod install;
 pub mod media;
 pub mod net;
+pub mod portable;
 pub mod scan;
 pub mod stream;
 pub mod swarm;

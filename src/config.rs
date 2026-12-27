@@ -1,5 +1,5 @@
 //! Settings, and the user's own categories, queues and site logins.
-use crate::{sys::{protect, unprotect}, xml::Node};
+use crate::{sys::{seal, unseal}, xml::Node};
 
 pub trait Field: Sized { fn read(s: &str) -> Option<Self>; fn show(&self) -> String; }
 impl Field for String { fn read(s: &str) -> Option<String> { Some(s.into()) } fn show(&self) -> String { self.clone() } }
@@ -8,7 +8,7 @@ impl Field for u32 { fn read(s: &str) -> Option<u32> { s.trim().parse().ok() } f
 impl Field for i64 { fn read(s: &str) -> Option<i64> { s.trim().parse().ok() } fn show(&self) -> String { self.to_string() } }
 /// Text that is encrypted for this Windows account wherever it is stored.
 #[derive(Clone, Default, PartialEq)] pub struct Secret(pub String);
-impl Field for Secret { fn read(s: &str) -> Option<Secret> { Some(Secret(unprotect(s))) } fn show(&self) -> String { protect(&self.0) } }
+impl Field for Secret { fn read(s: &str) -> Option<Secret> { Some(Secret(unseal("proxy", s))) } fn show(&self) -> String { seal("proxy", &self.0) } }
 
 /// Lists are stored one entry per line, with tabs between the parts.
 trait Entry: Sized { fn parts(&self) -> Vec<String>; fn from(p: &[&str]) -> Option<Self>; }
@@ -20,7 +20,7 @@ impl<T: Entry> Field for Vec<T> {
 #[derive(Clone, PartialEq, Debug)] pub struct Category { pub name: String, pub types: String, pub folder: String }
 impl Entry for Category { fn parts(&self) -> Vec<String> { vec![self.name.clone(), self.types.clone(), self.folder.clone()] } fn from(p: &[&str]) -> Option<Category> { Some(Category { name: Some(p[0].trim()).filter(|n| !n.is_empty() && *n != GENERAL)?.into(), types: p.get(1)?.to_string(), folder: p.get(2).unwrap_or(&"").to_string() }) } }
 pub const GENERAL: &str = "General";
-pub const DEFAULT_CATEGORIES: [(&str, &str); 5] = [("Compressed", "zip rar 7z gz tar bz2 xz zst tgz cab iso img"), ("Documents", "pdf doc docx xls xlsx ppt pptx txt rtf odt ods epub mobi csv"), ("Music", "mp3 wav flac m4a aac ogg opus wma mka"), ("Programs", "exe msi msix appx apk jar deb rpm dmg"), ("Video", "mp4 mkv avi mov wmv webm flv m4v mpg mpeg ts 3gp")];
+pub const DEFAULT_CATEGORIES: [(&str, &str); 6] = [("Compressed", "zip rar 7z gz tar bz2 xz zst tgz cab iso img"), ("Documents", "pdf doc docx xls xlsx ppt pptx txt rtf odt ods epub mobi csv"), ("Music", "mp3 wav flac m4a aac ogg opus wma mka"), ("Programs", "exe msi msix appx apk jar deb rpm dmg"), ("Video", "mp4 mkv avi mov wmv webm flv m4v mpg mpeg ts 3gp"), ("Torrents", "torrent")];
 pub fn default_categories() -> Vec<Category> { DEFAULT_CATEGORIES.iter().map(|(n, t)| Category { name: n.to_string(), types: t.to_string(), folder: String::new() }).collect() }
 /// Tidies a list of file types: "*.ZIP, .rar;7z" becomes "zip rar 7z".
 pub fn tidy_types(s: &str) -> String { let mut v: Vec<String> = vec![]; for t in s.split([' ', ',', ';', '\t', '\r', '\n']) { let t = t.trim().trim_start_matches(['*', '.']).to_ascii_lowercase(); if !t.is_empty() && t.len() <= 12 && t.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '-') && !v.contains(&t) { v.push(t); } } v.join(" ") }
@@ -40,7 +40,7 @@ impl Entry for Queue {
 }
 
 #[derive(Clone, PartialEq)] pub struct Login { pub site: String, pub user: String, pub password: String }
-impl Entry for Login { fn parts(&self) -> Vec<String> { vec![self.site.clone(), self.user.clone(), protect(&self.password)] } fn from(p: &[&str]) -> Option<Login> { if p.len() < 3 || p[0].is_empty() { return None; } Some(Login { site: p[0].into(), user: p[1].into(), password: unprotect(p[2]) }) } }
+impl Entry for Login { fn parts(&self) -> Vec<String> { vec![self.site.clone(), self.user.clone(), seal(&format!("{}|{}", self.site, self.user), &self.password)] } fn from(p: &[&str]) -> Option<Login> { if p.len() < 3 || p[0].is_empty() { return None; } Some(Login { site: p[0].into(), user: p[1].into(), password: unseal(&format!("{}|{}", p[0], p[1]), p[2]) }) } }
 
 macro_rules! settings { ($($f:ident $n:literal $t:ty = $d:expr;)*) => {
     #[derive(Clone)] pub struct Settings { $(pub $f: $t,)* }
@@ -50,7 +50,7 @@ macro_rules! settings { ($($f:ident $n:literal $t:ty = $d:expr;)*) => {
         pub fn save(&self) -> Node { let mut x = Node::new("settings"); $({ let mut n = Node::new($n); n.text = self.$f.show(); x.kids.push(n); })* x }
     } } }
 settings! {
-    base_folder "BaseFolder" String = String::new(); connections "Connections" u32 = 8; retries "MaxRetries" u32 = 10; speed_limit "SpeedLimit" i64 = 0; limit_on "LimitOn" bool = false; theme "Theme" String = "System".into(); look "Interface" String = "Classic".into(); category_folders "CategoryFolders" bool = true;
+    base_folder "BaseFolder" String = String::new(); connections "Connections" u32 = 8; retries "MaxRetries" u32 = 10; speed_limit "SpeedLimit" i64 = 0; limit_on "LimitOn" bool = false; theme "Theme" String = "System".into(); look "Interface" String = "Classic".into(); category_folders "CategoryFolders" bool = true; place "Place" String = String::new(); downloads "Downloads" String = String::new(); torrents_own "TorrentCategory" bool = false;
     show_progress "ShowProgress" bool = true; show_complete "ShowComplete" bool = true; close_to_tray "CloseToTray" bool = true; tray_told "TrayTold" bool = false; watch_clipboard "WatchClipboard" bool = false; agent "UserAgent" String = AGENT.into(); columns "Columns" String = String::new(); window "Window" String = String::new(); progress_size "ProgressSize" String = String::new();
     categories "Categories" Vec<Category> = default_categories(); queues "Queues" Vec<Queue> = vec![]; logins "Logins" Vec<Login> = vec![];
     proxy_mode "ProxyMode" String = "System".into(); proxy "Proxy" String = String::new(); proxy_user "ProxyUser" String = String::new(); proxy_password "ProxyPassword" Secret = Secret::default();
@@ -62,16 +62,24 @@ settings! {
 }
 pub const AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) PDM/1.3";
 /// Everything in the default categories except plain text, which browsers show themselves.
-pub fn default_capture() -> String { DEFAULT_CATEGORIES.iter().flat_map(|c| c.1.split(' ')).filter(|t| !matches!(*t, "txt" | "csv" | "rtf")).chain(["torrent"]).collect::<Vec<_>>().join(" ") }
+pub fn default_capture() -> String { DEFAULT_CATEGORIES.iter().flat_map(|c| c.1.split(' ')).filter(|t| !matches!(*t, "txt" | "csv" | "rtf")).collect::<Vec<_>>().join(" ") }
 
+/// The Downloads folder of whoever is using this PC.
+pub fn own_downloads() -> String { std::path::PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default()).join("Downloads").display().to_string() }
 impl Settings {
     /// Repairs anything missing or out of range after loading.
     pub fn settle(&mut self) {
-        if self.base_folder.is_empty() { self.base_folder = std::path::PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default()).join("Downloads").display().to_string(); }
+        if self.base_folder.is_empty() { self.base_folder = own_downloads(); }
         self.connections = self.connections.clamp(1, 32); self.retries = self.retries.min(100); self.cap_hours = self.cap_hours.clamp(1, 24 * 31); self.cap_mb = self.cap_mb.clamp(1, 100_000_000); self.torrent_peers = self.torrent_peers.clamp(5, 300); self.seed_percent = self.seed_percent.clamp(10, 100_000); self.listen_port = self.listen_port.clamp(1024, 65535); if AGENT.rsplit_once('/').is_some_and(|(a, _)| self.agent.starts_with(a)) { self.agent = AGENT.into(); }
         if !self.queues.iter().any(|q| q.name == MAIN) { self.queues.insert(0, Queue::new(MAIN)); }
     }
     pub fn category_of(&self, file: &str) -> String { self.categories.iter().find(|c| has_type(&c.types, file)).map_or(GENERAL, |c| &c.name).into() }
+    /// Torrents go to the category that has the type "torrent". Without one, the largest file decides.
+    pub fn category_of_torrent(&self, largest: &str) -> String { Some(self.category_of("x.torrent")).filter(|c| c != GENERAL).unwrap_or_else(|| self.category_of(largest)) }
+    /// Gives settings from before 1.3.1 a category for torrents, once: someone who deletes it doesn't get it back. True if that was now.
+    pub fn add_torrents(&mut self) -> bool {
+        if std::mem::replace(&mut self.torrents_own, true) { return false; } let (n, t) = DEFAULT_CATEGORIES[5]; if self.category_of("x.torrent") == GENERAL { match self.categories.iter_mut().find(|c| c.name.eq_ignore_ascii_case(n)) { Some(c) => c.types = format!("{} {t}", c.types).trim().into(), None => self.categories.push(Category { name: n.into(), types: t.into(), folder: String::new() }) } } true
+    }
     pub fn category_names(&self) -> Vec<String> { self.categories.iter().map(|c| c.name.clone()).chain([GENERAL.into()]).collect() }
     pub fn folder_for(&self, category: &str) -> std::path::PathBuf { let b = std::path::PathBuf::from(&self.base_folder); match self.categories.iter().find(|c| c.name == category) { Some(c) if !c.folder.is_empty() => c.folder.clone().into(), Some(c) if self.category_folders => b.join(crate::http::clean_name(&c.name)), _ => b } }
     /// The saved login for a server, if any. "example.com" also covers its subdomains.

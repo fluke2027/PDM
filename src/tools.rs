@@ -157,7 +157,7 @@ impl Rows for Torrent {
     fn color(&self, _: usize, c: usize) -> u32 { if c == 0 { pal().text } else { pal().sub } } fn tick(&self, r: usize) -> Option<bool> { self.on.borrow().get(r).copied() } fn icon(&self, r: usize) -> HICON { file_icon(&self.cell(r, 0), false) }
 }
 impl Torrent {
-    fn category(&self) -> String { let c = self.eng.cfg(); match &*self.meta.borrow() { Some(m) => { let f = m.files.iter().filter(|f| !f.pad).max_by_key(|f| f.len).unwrap(); c.category_of(&f.path.to_string_lossy()) } None => c.category_of(&self.link.name) } }
+    fn category(&self) -> String { let c = self.eng.cfg(); match &*self.meta.borrow() { Some(m) => { let f = m.files.iter().filter(|f| !f.pad).max_by_key(|f| f.len).unwrap(); c.category_of_torrent(&f.path.to_string_lossy()) } None => c.category_of_torrent(&self.link.name) } }
     fn show(&self, f: &Form) {
         if !self.edited.get() { self.busy.set(true); f.set(13, &self.eng.cfg().folder_for(&self.category()).display().to_string()); self.busy.set(false); } let Some(m) = self.meta.borrow().clone() else { return }; let v: Vec<usize> = (0..m.files.len()).filter(|&i| !m.files[i].pad).collect(); let n = v.len(); *self.on.borrow_mut() = vec![true; n]; *self.rows.borrow_mut() = v; f.set(10, &m.name); send(f.item(12), LVM_SETITEMCOUNT, n, 0); for i in 16..=17 { f.enable(i, n > 1); } unsafe { ShowWindow(f.item(15), SW_HIDE); ShowWindow(f.item(11), SW_SHOWNA); } self.count(f);
     }

@@ -1,5 +1,5 @@
 //! Small helpers around Windows calls that several modules share.
-use std::{ffi::c_void, fs, io, path::Path, ptr::{null, null_mut}};
+use std::{ffi::c_void, fs, io, path::Path, ptr::{null, null_mut}, sync::Mutex};
 use windows_sys::Win32::{Foundation::*, Security::Cryptography::*, Storage::FileSystem::*, System::{SystemInformation::*, Time::*, IO::DeviceIoControl}};
 
 pub fn w(s: &str) -> Vec<u16> { s.encode_utf16().filter(|&c| c != 0).chain([0]).collect() }
@@ -38,6 +38,11 @@ pub fn unb64(s: &str) -> Option<Vec<u8>> {
 /// Encrypts for this Windows account.
 pub fn protect(s: &str) -> String { if s.is_empty() { String::new() } else { crypt(s.as_bytes(), true).map_or(String::new(), |v| b64(&v)) } }
 pub fn unprotect(s: &str) -> String { if s.is_empty() { return String::new(); } unb64(s).and_then(|v| crypt(&v, false)).and_then(|v| String::from_utf8(v).ok()).unwrap_or_default() }
+
+/// Encrypted values this Windows account can't read, because they were saved on another PC. They are written back as they were, for when PDM is home again.
+static SEALED: Mutex<Vec<(String, String)>> = Mutex::new(vec![]);
+pub fn unseal(key: &str, s: &str) -> String { let t = unprotect(s); if t.is_empty() && !s.is_empty() { let mut v = SEALED.lock().unwrap(); v.retain(|x| x.0 != key); v.push((key.into(), s.into())); } t }
+pub fn seal(key: &str, t: &str) -> String { if t.is_empty() { SEALED.lock().unwrap().iter().find(|x| x.0 == key).map_or(String::new(), |x| x.1.clone()) } else { protect(t) } }
 
 pub fn sha256(d: &[u8]) -> [u8; 32] { let mut o = [0u8; 32]; unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, null(), 0, d.as_ptr(), d.len() as u32, o.as_mut_ptr(), 32); } o }
 pub fn random_id() -> String { let mut b = [0u8; 16]; unsafe { BCryptGenRandom(null_mut(), b.as_mut_ptr(), 16, BCRYPT_USE_SYSTEM_PREFERRED_RNG); } b.iter().map(|x| format!("{x:02x}")).collect() }

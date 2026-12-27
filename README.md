@@ -26,7 +26,7 @@ Fast downloads, videos and torrents for Windows, in one small program with a cla
 ![Four of the themes](docs/themes.png)
 
 **Organising**
-- Your own categories, each with its file types and folder. Search with Ctrl+F.
+- Your own categories, each with its file types and folder. Torrents have one of their own. Search with Ctrl+F.
 - Several queues, each with an order, a schedule (weekdays or a single date) and something to do afterwards: exit, sleep or shut down, with 60 seconds to cancel.
 - Speed limits for everything or one download, and a data limit such as 5 GB every 4 hours.
 
@@ -51,7 +51,7 @@ The setup isn't signed with a paid certificate, so Windows may say it doesn't kn
 
 **Adding the browser extension.** Browsers let only you add an extension that isn't from their store. At the end, setup shows your browsers with a button each, which opens a short guide in that browser. You can come back to it in Options, Browser, Add to a browser.
 
-**Portable:** `PDM-Portable` on the release page runs without installing, from any folder. To update it, download the new one. Its settings and list are kept in `%APPDATA%\PDM`, or wherever you point it with `--home`.
+**Portable:** `PDM-Portable` on the release page runs without installing, from any folder or USB stick. It keeps its settings, list and torrents beside itself in `PDM-Data`, so move the two together. To update it, save the new version in the same folder. Saved passwords and logins only work on the Windows account that saved them; they stay stored while you use PDM elsewhere. Connecting a browser, starting with Windows and opening torrents by default are settings of the PC, so choose them again on each one.
 
 For unattended installs: `PDM-Setup.exe /S [/D=folder] [/STARTUP=tray|taskbar|window]`.
 
@@ -81,13 +81,13 @@ Found a security problem? Please report it privately through the repository's Se
 
 ## Command line
 
-`PDM.exe [--tray | --min] [--home folder] [link, magnet link or .torrent file]`. Options after a link are ignored. Settings and the list are kept in `%APPDATA%\PDM`, or the `--home` folder.
+`PDM.exe [--tray | --min] [--home folder] [link, magnet link or .torrent file]`. Options after a link are ignored. Settings and the list are kept in `%APPDATA%\PDM`, in `PDM-Data` for the portable version, or in the `--home` folder.
 
 ## Build and test
 
 - `build.cmd` makes everything a release needs in `dist`. It needs Rust 1.82 or later with the `x86_64-pc-windows-gnu` target. The only library used is `windows-sys`, Microsoft's bindings to Windows itself.
 - `run-tests.sh` (Git Bash) runs the engine against local servers that misbehave on purpose, and drives the real windows off-screen, saving screenshots to `target\shots`. Add `release` to test the optimised build.
-- `tests\setup-test.ps1` installs, updates and removes PDM in a temporary folder. `tests\update-test.ps1` lets it update itself from a local server.
+- `tests\setup-test.ps1` installs, updates and removes PDM in a temporary folder. `tests\update-test.ps1` lets it update itself from a local server. `tests\portable-test.ps1` runs the portable version from a drive whose letter changes.
 - To publish your own builds with updates, run `release-key.ps1` once, and change the address in `src/update.rs`. `build.cmd` then makes a signed `update.txt` to attach to each release.
 - `node tests/extension-test.mjs` checks the extension in simulation, and `tests\browser-test.ps1 -Browser <path>` runs it in a throwaway profile of a real browser.
 

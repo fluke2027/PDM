@@ -1,5 +1,5 @@
 //! Segmented downloads, the queue, the scheduler, and the saved list.
-use crate::{config::{After, Settings}, http::{self, Error, Request, Stop}, bt, net::{self, Body}, swarm::{self, Swarm}, sys::*, xml::Node};
+use crate::{config::{own_downloads, After, Settings}, http::{self, Error, Request, Stop}, bt, net::{self, Body}, swarm::{self, Swarm}, sys::*, xml::Node, portable::follow};
 use std::{collections::{HashMap, HashSet}, fs, io, os::windows::fs::{FileExt, OpenOptionsExt}, path::{Path, PathBuf}, sync::{atomic::{AtomicBool, AtomicI64, AtomicU32, Ordering::*}, Arc, Condvar, Mutex, MutexGuard}, thread, time::{Duration, Instant}};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, PartialOrd, Ord)]
@@ -70,20 +70,22 @@ type Hook = Box<dyn Fn(Event) + Send + Sync>;
 /// Counts what was downloaded in the current period, for the data cap.
 #[derive(Default)] struct Cap { on: bool, bytes: i64, period: i64, start: i64, used: i64 }
 pub struct Engine {
-    pub home: PathBuf, items: Mutex<Vec<Arc<Item>>>, cfg: Mutex<Settings>, limiter: Limiter, pub(crate) uploads: Limiter, pub routers: Mutex<Vec<String>>, pub min_split: AtomicI64, running: Mutex<HashMap<String, bool>>, cap: Mutex<Cap>, dirty: AtomicBool, quit: AtomicBool, saving: Mutex<Instant>, wake: (Mutex<bool>, Condvar), ended: Mutex<Option<Hook>>, ticker: Mutex<Option<thread::JoinHandle<()>>>,
+    pub home: PathBuf, /** The folder a portable copy is in. */ place: Option<PathBuf>, items: Mutex<Vec<Arc<Item>>>, cfg: Mutex<Settings>, limiter: Limiter, pub(crate) uploads: Limiter, pub routers: Mutex<Vec<String>>, pub min_split: AtomicI64, running: Mutex<HashMap<String, bool>>, cap: Mutex<Cap>, dirty: AtomicBool, quit: AtomicBool, saving: Mutex<Instant>, wake: (Mutex<bool>, Condvar), ended: Mutex<Option<Hook>>, ticker: Mutex<Option<thread::JoinHandle<()>>>,
 }
 
 impl Engine {
-    pub fn open(home: &Path) -> io::Result<Arc<Engine>> {
+    pub fn open(home: &Path) -> io::Result<Arc<Engine>> { Self::open_at(home, None) }
+    /// `place` is the folder a portable copy is in; paths follow it when it is moved.
+    pub fn open_at(home: &Path, place: Option<&Path>) -> io::Result<Arc<Engine>> {
         fs::create_dir_all(home)?;
-        let e = Arc::new(Engine { home: home.into(), items: Mutex::default(), cfg: Mutex::default(), limiter: Limiter::new(0), uploads: Limiter::new(0), routers: Mutex::new(swarm::routers()), min_split: AtomicI64::new(512 * 1024), running: Mutex::default(), cap: Mutex::default(), dirty: AtomicBool::new(false),
+        let e = Arc::new(Engine { home: home.into(), place: place.map(|p| p.into()), items: Mutex::default(), cfg: Mutex::default(), limiter: Limiter::new(0), uploads: Limiter::new(0), routers: Mutex::new(swarm::routers()), min_split: AtomicI64::new(512 * 1024), running: Mutex::default(), cap: Mutex::default(), dirty: AtomicBool::new(false),
             quit: AtomicBool::new(false), saving: Mutex::new(Instant::now()), wake: Default::default(), ended: Mutex::default(), ticker: Mutex::default() });
         e.load(); e.resume_seeding(); let t = e.clone(); *e.ticker.lock().unwrap() = Some(thread::Builder::new().name("ticker".into()).stack_size(256 << 10).spawn(move || t.tick_loop())?); Ok(e)
     }
     pub fn on_event(&self, f: impl Fn(Event) + Send + Sync + 'static) { *self.ended.lock().unwrap() = Some(Box::new(f)); }
     pub fn cfg(&self) -> Settings { self.cfg.lock().unwrap().clone() }
     /// Changes settings, saves them, and applies the speed limit.
-    pub fn configure(&self, f: impl FnOnce(&mut Settings)) { let x = { let mut c = self.cfg.lock().unwrap(); f(&mut c); c.settle(); self.apply(&c); c.save() }; self.write("settings.xml", &x); self.touch(); }
+    pub fn configure(&self, f: impl FnOnce(&mut Settings)) { let x = { let mut c = self.cfg.lock().unwrap(); f(&mut c); c.settle(); self.apply(&c); self.settings(&c) }; self.write("settings.xml", &x); self.touch(); }
     fn apply(&self, c: &Settings) { self.uploads.rate.store(c.upload_limit, Relaxed); self.limiter.rate.store(if c.limit_on { c.speed_limit } else { 0 }, Relaxed); let mut q = self.cap.lock().unwrap(); if q.start == 0 { q.start = c.cap_start; q.used = c.cap_used; } q.on = c.cap_on; q.bytes = c.cap_mb << 20; q.period = c.cap_hours as i64 * 3600; }
     /// When downloads may continue, if the data cap has been reached.
     pub fn capped_until(&self) -> Option<i64> { let q = self.cap.lock().unwrap(); if q.on && q.used >= q.bytes && now() < q.start + q.period { Some(q.start + q.period) } else { None } }
@@ -102,7 +104,7 @@ impl Engine {
     pub fn add(&self, mut d: Data) -> Result<Arc<Item>, String> {
         if d.kind == "torrent" { let m = bt::Magnet::parse(&d.url)?; if self.items().iter().any(|i| { let x = i.get(); x.kind == "torrent" && bt::Magnet::parse(&x.url).is_ok_and(|x| x.hash == m.hash) }) { return Err("This torrent is already in the list.".into()); } if d.file.is_empty() { d.file = if m.name.is_empty() { bt::hex(&m.hash) } else { m.name }; } else { d.name_fixed = true; } } else if !http::is_url(&d.url) { return Err("Only http, https and ftp addresses are supported.".into()); } if d.user.is_empty() { if let Some((u, n, p)) = http::split_login(&d.url) { d.url = u; d.user = n; d.password = p; } } let c = self.cfg();
         if d.kind == "torrent" { d.file = http::clean_name(&d.file); } else if d.file.is_empty() { d.file = http::name_from("", &d.url, &d.url, ""); } else { d.file = http::clean_name(&d.file); d.name_fixed = true; }
-        if d.category.is_empty() { d.category = c.category_of(&d.file); } if d.folder.as_os_str().is_empty() { d.folder = c.folder_for(&d.category); }
+        if d.category.is_empty() { d.category = if d.kind == "torrent" { c.category_of_torrent(&d.file) } else { c.category_of(&d.file) }; } if d.folder.as_os_str().is_empty() { d.folder = c.folder_for(&d.category); }
         let i = Arc::new(Item { id: random_id(), limiter: Limiter::new(d.limit), data: Mutex::new(d), run: Mutex::default(), swarm: Mutex::default() }); self.items.lock().unwrap().push(i.clone()); self.touch(); Ok(i)
     }
 
@@ -179,23 +181,30 @@ impl Engine {
         let mut last = self.saving.lock().unwrap(); *last = Instant::now(); self.dirty.store(false, Release); let mut root = Node::new("downloads");
         for i in self.items() {
             let file = i.run.lock().unwrap().as_ref().and_then(|t| t.file.lock().unwrap().clone()); let mut n = Node::new("d"); let d = i.get().clone();
-            n.set("id", &i.id).set("url", &d.url).set("final", &d.final_url).set("file", &d.file).set("folder", d.folder.display()).set("cat", &d.category).set("desc", &d.description).set("ref", &d.referer).set("user", &d.user).set("pass", protect(&d.password)).set("ua", &d.agent).set("ck", protect(&d.cookies))
+            n.set("id", &i.id).set("url", &d.url).set("final", &d.final_url).set("file", &d.file).set("folder", d.folder.display()).set("cat", &d.category).set("desc", &d.description).set("ref", &d.referer).set("user", &d.user).set("pass", seal(&format!("{}|pass", i.id), &d.password)).set("ua", &d.agent).set("ck", if d.status == Status::Complete { String::new() } else { seal(&format!("{}|ck", i.id), &d.cookies) })
                 .set("etag", &d.etag).set("mod", &d.modified).set("err", &d.error).set("size", d.size).set("resumable", d.resumable).set("queue", &d.queue).set("order", d.order).set("limit", d.limit).set("note", &d.note).set("kind", &d.kind).set("video", &d.video).set("audio", &d.audio).set("got", d.parts.0).set("of", d.parts.1).set("skip", &d.skip).set("up", d.uploaded).set("seed", d.seed).set("fixed", d.name_fixed).set("conn", d.connections).set("status", format!("{:?}", d.status)).set("added", iso(d.added)).set("tried", iso(d.tried)).set("completed", iso(d.completed));
             if d.status != Status::Complete && d.kind.is_empty() { let mut s = d.segments; s.sort_by_key(|s| s.start); for s in s { let mut k = Node::new("s"); k.set("a", s.start).set("p", s.pos).set("b", s.end); n.kids.push(k); } }
             // Data must reach the disk before we record it as downloaded, or a power cut could leave a hole.
             if let Some(f) = file { if d.resumable && f.sync_data().is_err() { n.kids.clear(); } } root.kids.push(n);
         }
-        let used = { let q = self.cap.lock().unwrap(); if q.on { Some((q.start, q.used)) } else { None } }; if let Some((a, b)) = used { let x = { let mut c = self.cfg.lock().unwrap(); if c.cap_used == b && c.cap_start == a { None } else { c.cap_start = a; c.cap_used = b; Some(c.save()) } }; if let Some(x) = x { self.write_locked("settings.xml", &x); } }
+        let used = { let q = self.cap.lock().unwrap(); if q.on { Some((q.start, q.used)) } else { None } }; if let Some((a, b)) = used { let x = { let mut c = self.cfg.lock().unwrap(); if c.cap_used == b && c.cap_start == a { None } else { c.cap_start = a; c.cap_used = b; Some(self.settings(&c)) } }; if let Some(x) = x { self.write_locked("settings.xml", &x); } }
         if !self.write_locked("downloads.xml", &root) { self.dirty.store(true, Release); }
     }
+    /// Settings as they are stored. A portable copy notes where it is, and leaves out a Downloads folder that belongs to this PC.
+    fn settings(&self, c: &Settings) -> Node { let Some(p) = &self.place else { return c.save() }; let mut c = c.clone(); c.place = p.display().to_string(); c.downloads = own_downloads(); if c.base_folder == c.downloads { c.base_folder.clear(); } c.save() }
     fn write(&self, name: &str, x: &Node) { let _g = self.saving.lock().unwrap(); self.write_locked(name, x); }
     fn write_locked(&self, name: &str, x: &Node) -> bool { let mut s = String::from("<?xml version=\"1.0\" encoding=\"utf-8\"?>\r\n"); x.write(&mut s); write_safely(&self.home.join(name), s.as_bytes()).is_ok() }
     fn read(&self, name: &str) -> Option<Node> { let p = self.home.join(name); [p.clone(), p.with_extension("xml.bak")].iter().find_map(|p| Node::parse(&fs::read_to_string(p).ok()?)) }
 
     fn load(&self) {
+        let (mut moved, mut sort) = (None, None);
         {
             let mut c = self.cfg.lock().unwrap(); if let Some(x) = self.read("settings.xml") { c.load(&x); if x.child("TrayTold").is_none() { c.tray_told = true; } }   // older versions said it every time
-            c.settle(); self.apply(&c);
+            if let Some(now) = &self.place {
+                let was = PathBuf::from(&c.place); if !c.place.is_empty() && was != *now { let c = &mut *c; for p in [&mut c.base_folder, &mut c.ffmpeg, &mut c.scanner].into_iter().chain(c.categories.iter_mut().map(|x| &mut x.folder)).filter(|p| !p.is_empty()) { *p = follow(Path::new(p), &was, now).display().to_string(); } }
+                if !c.place.is_empty() { moved = Some((was, now.clone(), PathBuf::from(&c.downloads), PathBuf::from(own_downloads()))); }
+            }
+            if c.add_torrents() { sort = Some(c.category_of_torrent("")); } c.settle(); self.apply(&c);
         }
         let Some(x) = self.read("downloads.xml") else { return }; let mut items = self.items.lock().unwrap(); let mut seen = HashSet::new();
         for e in x.kids.iter().filter(|k| k.name == "d") {
@@ -204,10 +213,11 @@ impl Engine {
             // Saved segments must tile the file exactly; anything else is discarded rather than trusted.
             let mut at = 0; if segments.len() != e.kids.len() || !segments.iter().all(|s| { let ok = s.start == at && s.pos >= s.start && s.pos <= s.end + 1; at = s.end + 1; ok }) || at != size { segments.clear(); }
             if e.attr("kind") == "torrent" && size > 0 && e.attr("status") != "Complete" { let (g, o) = (e.attr("got").parse::<f64>().unwrap_or(0.0), e.attr("of").parse::<f64>().unwrap_or(0.0)); let mut x = Segment::new(0, size - 1, false); x.pos = if o > 0.0 { (size as f64 * g / o) as i64 } else { 0 }.min(size); segments.push(x); }
+            let mut folder = PathBuf::from(a("folder")); if let Some((was, now, mine, here)) = &moved { folder = follow(&folder, was, now); if mine != here && !mine.as_os_str().is_empty() && e.attr("status") != "Complete" && segments.iter().all(|s| s.pos == s.start) && matches!(e.attr("got"), "" | "0") && folder.starts_with(mine) { folder = here.join(folder.strip_prefix(mine).unwrap()); } }   // one that has nothing yet goes to this PC's Downloads
             let queue = a("queue"); let num = |k| e.attr(k).parse().unwrap_or(0i64);
             let mut status = Status::parse(e.attr("status")); if status.active() { status = Status::Paused; }
-            items.push(Arc::new(Item { id, limiter: Limiter::new(num("limit")), swarm: Mutex::default(), run: Mutex::default(), data: Mutex::new(Data { url: a("url"), final_url: a("final"), file: http::clean_name(e.attr("file")), folder: a("folder").into(), category: a("cat"), description: a("desc"), referer: a("ref"), user: a("user"), password: unprotect(e.attr("pass")), agent: a("ua"),
-                cookies: unprotect(e.attr("ck")), etag: a("etag"), modified: a("mod"), error: a("err"), size, resumable: b("resumable"), queue, order: num("order"), limit: num("limit"), note: a("note"), kind: a("kind"), video: a("video"), audio: a("audio"), parts: (num("got") as u32, num("of") as u32), skip: a("skip"), uploaded: num("up"), seed: b("seed"), name_fixed: b("fixed"), connections: e.attr("conn").parse().unwrap_or(0), status, added: from_iso(e.attr("added")), tried: from_iso(e.attr("tried")), completed: from_iso(e.attr("completed")), segments, ..Default::default() }) }));
+            items.push(Arc::new(Item { id, limiter: Limiter::new(num("limit")), swarm: Mutex::default(), run: Mutex::default(), data: Mutex::new(Data { url: a("url"), final_url: a("final"), file: http::clean_name(e.attr("file")), folder, category: sort.clone().filter(|_| e.attr("kind") == "torrent").unwrap_or_else(|| a("cat")), description: a("desc"), referer: a("ref"), user: a("user"), password: unseal(&format!("{}|pass", e.attr("id")), e.attr("pass")), agent: a("ua"),
+                cookies: unseal(&format!("{}|ck", e.attr("id")), e.attr("ck")), etag: a("etag"), modified: a("mod"), error: a("err"), size, resumable: b("resumable"), queue, order: num("order"), limit: num("limit"), note: a("note"), kind: a("kind"), video: a("video"), audio: a("audio"), parts: (num("got") as u32, num("of") as u32), skip: a("skip"), uploaded: num("up"), seed: b("seed"), name_fixed: b("fixed"), connections: e.attr("conn").parse().unwrap_or(0), status, added: from_iso(e.attr("added")), tried: from_iso(e.attr("tried")), completed: from_iso(e.attr("completed")), segments, ..Default::default() }) }));
         }
     }
 

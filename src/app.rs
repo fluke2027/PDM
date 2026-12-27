@@ -1,5 +1,5 @@
 //! The main window: menu, toolbar, categories, list, tray icon, and everything that starts from them.
-use crate::{browser::{self, Offer}, bt, install, config::*, dialogs, engine::*, grab, http, media, scan, sys::*, tools, ui::*, update};
+use crate::{browser::{self, Offer}, bt, install, portable, config::*, dialogs, engine::*, grab, http, media, scan, sys::*, tools, ui::*, update};
 use std::{cell::{Cell, RefCell}, collections::VecDeque, ffi::c_void, mem::zeroed, path::Path, ptr::{null, null_mut}, rc::Rc, sync::Arc};
 use windows_sys::{core::GUID, Win32::{Foundation::*, Globalization::*, Graphics::Gdi::*, System::{Com::*, DataExchange::*, Memory::*, Ole::*}, UI::{Controls::*, Input::KeyboardAndMouse::*, Shell::*, WindowsAndMessaging::*}}};
 
@@ -71,8 +71,8 @@ impl App {
     pub fn build_tree(&self) {
         let c = self.eng.cfg(); let (cats, qs) = (c.category_names(), c.queues.iter().map(|q| q.name.clone()).collect::<Vec<_>>()); if *self.cats.borrow() == cats && *self.qs.borrow() == qs { return; } let t = self.tree.get(); let old = self.filter(); self.building.set(true); send(t, WM_SETREDRAW, 0, 0); send(t, TVM_DELETEITEM, 0, TVI_ROOT as isize); let mut again = 0;
         let mut add = |parent: isize, text: &str, img: usize, key: isize| { let mut n = w(text); let mut i: TVINSERTSTRUCTW = unsafe { zeroed() }; i.hParent = parent as HTREEITEM; i.hInsertAfter = TVI_LAST; unsafe { let m = &mut i.Anonymous.item; m.mask = TVIF_TEXT | TVIF_IMAGE | TVIF_SELECTEDIMAGE | TVIF_PARAM; m.pszText = n.as_mut_ptr(); m.iImage = img as i32; m.iSelectedImage = img as i32; m.lParam = key; } let h = send(t, TVM_INSERTITEMW, 0, &i as *const _ as isize); if key == old { again = h; } h };
-        let image = |n: &str| DEFAULT_CATEGORIES.iter().position(|d| d.0 == n).unwrap_or(5); let mut first = 0; for (k, n) in ["All Downloads", "Unfinished", "Finished"].iter().enumerate() { let p = add(TVI_ROOT as isize, n, 5, (k as isize) << 16 | 0xffff); for (i, c) in cats.iter().enumerate() { add(p, c, image(c), (k << 16 | i) as isize); } if k == 0 { first = p; } }
-        let q = add(TVI_ROOT as isize, "Queues", 5, 3 << 16 | 0xffff); for (i, n) in qs.iter().enumerate() { add(q, n, 5, 3 << 16 | i as isize); } for x in [first, q] { send(t, TVM_EXPAND, TVE_EXPAND as usize, x); } let (c0, q0) = (self.cats.replace(cats), self.qs.replace(qs)); self.m_moved(&c0, &q0); self.building.set(false); send(t, TVM_SELECTITEM, TVGN_CARET as usize, if again != 0 { again } else { first }); send(t, WM_SETREDRAW, 1, 0); unsafe { InvalidateRect(t, null(), 1); }
+        let plain = DEFAULT_CATEGORIES.len(); let image = |n: &str| DEFAULT_CATEGORIES.iter().position(|d| d.0 == n).unwrap_or(plain); let mut first = 0; for (k, n) in ["All Downloads", "Unfinished", "Finished"].iter().enumerate() { let p = add(TVI_ROOT as isize, n, plain, (k as isize) << 16 | 0xffff); for (i, c) in cats.iter().enumerate() { add(p, c, image(c), (k << 16 | i) as isize); } if k == 0 { first = p; } }
+        let q = add(TVI_ROOT as isize, "Queues", plain, 3 << 16 | 0xffff); for (i, n) in qs.iter().enumerate() { add(q, n, plain, 3 << 16 | i as isize); } for x in [first, q] { send(t, TVM_EXPAND, TVE_EXPAND as usize, x); } let (c0, q0) = (self.cats.replace(cats), self.qs.replace(qs)); self.m_moved(&c0, &q0); self.building.set(false); send(t, TVM_SELECTITEM, TVGN_CARET as usize, if again != 0 { again } else { first }); send(t, WM_SETREDRAW, 1, 0); unsafe { InvalidateRect(t, null(), 1); }
     }
     /// Selects the entry with this key in the tree of the classic look.
     fn tree_select(&self, key: isize) {
@@ -81,7 +81,7 @@ impl App {
     pub fn skin(&self) {
         unsafe {
             self.m_skin(); let (h, t, p) = (self.hwnd.get(), self.tree.get(), pal()); title_bar(h); skin_list(self.m.table.get()); theme(t, "DarkMode_Explorer", "Explorer"); send(t, TVM_SETBKCOLOR, 0, p.field as isize); send(t, TVM_SETTEXTCOLOR, 0, p.text as isize);
-            let z = s(16); let im = ImageList_Create(z, z, ILC_COLOR32, 6, 0); for n in DEFAULT_CATEGORIES.iter().map(|d| d.0).chain(["folder"]) { let i = make_icon(n, z); ImageList_ReplaceIcon(im, -1, i); DestroyIcon(i); } let old = send(t, TVM_SETIMAGELIST, TVSIL_NORMAL as usize, im); if old != 0 { ImageList_Destroy(old); } RedrawWindow(h, null(), null_mut(), RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_FRAME);
+            let z = s(16); let im = ImageList_Create(z, z, ILC_COLOR32, 7, 0); for n in DEFAULT_CATEGORIES.iter().map(|d| d.0).chain(["folder"]) { let i = make_icon(n, z); ImageList_ReplaceIcon(im, -1, i); DestroyIcon(i); } let old = send(t, TVM_SETIMAGELIST, TVSIL_NORMAL as usize, im); if old != 0 { ImageList_Destroy(old); } RedrawWindow(h, null(), null_mut(), RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_FRAME);
         }
     }
     fn arrange(&self) {
@@ -347,14 +347,16 @@ pub fn arguments(a: &[String]) -> Args {
     while i < a.len() { match a[i].as_str() { "--home" if i + 1 < a.len() => { i += 1; r.home = Some(full(&a[i])); } "--tray" => r.tray = true, "--min" => r.min = true, x if http::is_url(x) || bt::is_magnet(x) => { r.url = x.into(); break; } x if is_torrent(x) => { r.url = full(x); break; } _ => {} } i += 1; } r
 }
 pub fn run() -> i32 {
-    trust_only_windows(); let a: Vec<String> = std::env::args().skip(1).collect(); let Args { home, url, tray, min } = arguments(&a); let home = home.unwrap_or_else(|| std::env::var("PDM_HOME").ok().filter(|h| !h.is_empty()).unwrap_or_else(|| Path::new(&std::env::var("APPDATA").unwrap_or_default()).join("PDM").display().to_string()));
+    trust_only_windows(); let a: Vec<String> = std::env::args().skip(1).collect(); let Args { home, url, tray, min } = arguments(&a); let given = home.or_else(|| std::env::var("PDM_HOME").ok().filter(|h| !h.is_empty())).map(std::path::PathBuf::from); let own = if given.is_none() { portable::folder(&browser::exe(), install::installed().as_deref()) } else { None };
+    let home = given.or_else(|| own.clone()).unwrap_or_else(|| Path::new(&std::env::var("APPDATA").unwrap_or_default()).join("PDM"));
     let _ = std::env::set_current_dir(windows_folder().join("System32"));   // not the folder of a file that was opened with PDM
-    let home = Path::new(&home); let id = browser::instance(home); if let Some(x) = a.first().filter(|x| x.starts_with("chrome-extension://")) { return if browser::ours(x) { browser::host(&id, home) } else { 1 }; }
+    let home = home.as_path(); let id = browser::instance(home); if let Some(x) = a.first().filter(|x| x.starts_with("chrome-extension://")) { return if browser::ours(x) { browser::host(&id, home) } else { 1 }; }
     match a.first().map(|x| x.as_str()) { Some("--connect") => return browser::connect(home).is_err() as i32, Some("--disconnect") => { browser::disconnect(); return 0; } Some("--handle-torrents") => { scan::offer_for_torrents(); return 0; } _ => {} }
     let first = a.first().map_or("", |x| x.as_str()); if install::is_setup() || matches!(first, "--uninstall" | "--uninstall-from") { set_theme("System"); if !init() { return 1; } return match first { "--uninstall" => install::uninstall(&a), "--uninstall-from" => install::remove(&a, home), _ => install::setup(&a, home) }; }
     let box_ = |t: &str| unsafe { MessageBoxW(null_mut(), w(t).as_ptr(), w("PDM").as_ptr(), MB_ICONINFORMATION); };
     let Some(_mutex) = browser::claim(&id) else { if browser::deliver(&id, &url, std::time::Duration::from_secs(5)) { return 0; } box_("Another copy of PDM is already running from a different folder. Exit it from its tray icon first."); return 1; };
-    if !init() { box_("Windows could not start PDM's display."); return 1; } let eng = match Engine::open(home) { Ok(e) => e, Err(e) => { box_(&format!("PDM can't use its settings folder:\n{}\n\n{e}", home.display())); return 1; } }; browser::refresh(home);
+    if !init() { box_("Windows could not start PDM's display."); return 1; } if let Some(Err(e)) = own.as_deref().map(portable::ready) { box_(&format!("This is the portable version of PDM, which keeps its settings in a folder beside itself. It can't save anything here:\n{}\n\nMove PDM to a folder you can change, or to a drive that isn't write-protected.\n\n{e}", home.display())); return 1; }
+    let eng = match Engine::open_at(home, own.as_deref().and_then(|p| p.parent())) { Ok(e) => e, Err(e) => { box_(&format!("PDM can't use its settings folder:\n{}\n\n{e}", home.display())); return 1; } }; browser::refresh(home);
     let app = App::create(eng.clone()); let h = app.hwnd.get() as usize;
     browser::listen(&id, move |m| unsafe { let h = h as HWND; let give = |d: Offer| { let b = Box::into_raw(Box::new(d)); if PostMessageW(h, OFFER, 0, b as isize) == 0 { drop(Box::from_raw(b)); false } else { true } }; if m.starts_with('<') { return browser::parse(&m).is_some_and(give); } PostMessageW(h, REVEAL, 0, 0); if http::is_url(&m) || bt::is_magnet(&m) || is_torrent(&m) { give(offer_for(m)); } true });
     update::carry_on(&eng); update::watch(&eng, h, NEWS);
