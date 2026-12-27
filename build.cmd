@@ -1,5 +1,5 @@
 @echo off
-rem Builds dist\PDM-Setup-<version>.exe, dist\PDM.exe and, for the browsers' stores, dist\store.
+rem Builds dist\PDM-Setup-<version>.exe, dist\PDM-Portable-<version>.exe and, for the browsers' stores, dist\store.
 setlocal
 cd /d "%~dp0"
 if exist .local\env.cmd call .local\env.cmd

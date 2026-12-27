@@ -51,7 +51,7 @@ The setup isn't signed with a paid certificate, so Windows may say it doesn't kn
 
 **Adding the browser extension.** Browsers let only you add an extension that isn't from their store. At the end, setup shows your browsers with a button each, which opens a short guide in that browser. You can come back to it in Options, Browser, Add to a browser.
 
-`PDM.exe` on the release page is the same program without setup, if you'd rather keep it in a folder of your own.
+**Portable:** `PDM-Portable` on the release page runs without installing, from any folder. To update it, download the new one. Its settings and list are kept in `%APPDATA%\PDM`, or wherever you point it with `--home`.
 
 For unattended installs: `PDM-Setup.exe /S [/D=folder] [/STARTUP=tray|taskbar|window]`.
 
