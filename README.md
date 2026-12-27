@@ -1,10 +1,12 @@
 # PDM
 
-Fast downloads, videos and torrents for Windows, in one small program with a classic layout and a choice of themes.
+Fast downloads, videos and torrents for Windows, in one small program with a classic or a modern look and a choice of themes.
 
 **[Download PDM-Setup.exe](../../releases/latest)** (Windows 10 or 11, 64-bit, under 2 MB, no administrator rights needed)
 
-![Main window](docs/main-dark.png)
+![The modern look](docs/modern.png)
+
+![The classic look](docs/main-dark.png)
 
 ## Features
 
@@ -34,7 +36,8 @@ Fast downloads, videos and torrents for Windows, in one small program with a cla
 - Choose in Options which file types, sizes and sites it applies to.
 
 **Also**
-- Themes: Light, Dark, AMOLED (pure black), Mocha, Cappuccino, Midnight, Forest, Plum and Rose, or match Windows.
+- Two looks: classic, with a toolbar and a table, or modern, with a sidebar, cards that fill up as they download, and a live speed graph. Switch at any time in View, Interface.
+- Themes for both: Light, Dark, AMOLED (pure black), Mocha, Cappuccino, Midnight, Forest, Plum and Rose, or match Windows.
 - Starts with Windows if you like: hidden in the tray, minimized on the taskbar, or with its window open.
 - Updates itself: PDM looks for a new version once a day and asks before installing it. Downloads pause for a moment and then carry on.
 - Virus scan of finished files with Windows Defender or your own scanner. It can be turned off in Options, More.

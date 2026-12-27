@@ -8,10 +8,10 @@ const SS_NOPREFIX: u32 = 0x80; const SS_CENTERIMAGE: u32 = 0x200; const SS_ENDEL
 // ---- scale and fonts --------------------------------------------------------------------------
 static DPI: AtomicI32 = AtomicI32::new(96);
 pub fn s(v: i32) -> i32 { (v * DPI.load(Relaxed) + 48) / 96 }
-#[derive(Clone, Copy)] pub enum Face { Normal, Bold, Big }
-thread_local! { static FONTS: OnceCell<[HFONT; 3]> = const { OnceCell::new() }; static PAL: Cell<Pal> = const { Cell::new(LIGHT) }; static ICONS: RefCell<HashMap<(String, bool), HICON>> = RefCell::default(); static FORMS: RefCell<Vec<Weak<Form>>> = const { RefCell::new(vec![]) }; }
+#[derive(Clone, Copy)] pub enum Face { Normal, Bold, Big, /** For the modern look. */ Name, Title, Small }
+thread_local! { static FONTS: OnceCell<[HFONT; 6]> = const { OnceCell::new() }; static PAL: Cell<Pal> = const { Cell::new(LIGHT) }; static MODERN: Cell<bool> = const { Cell::new(false) }; static ICONS: RefCell<HashMap<(String, bool), HICON>> = RefCell::default(); static FORMS: RefCell<Vec<Weak<Form>>> = const { RefCell::new(vec![]) }; }
 pub fn font(f: Face) -> HFONT {
-    FONTS.with(|c| c.get_or_init(|| [(9, 400), (9, 600), (12, 400)].map(|(pt, wt)| unsafe { CreateFontW(-(pt * DPI.load(Relaxed) + 36) / 72, 0, 0, 0, wt, 0, 0, 0, DEFAULT_CHARSET as u32, 0, 0, CLEARTYPE_QUALITY as u32, 0, w("Segoe UI").as_ptr()) }))[f as usize])
+    FONTS.with(|c| c.get_or_init(|| [(9, 400), (9, 600), (12, 400), (10, 600), (17, 600), (8, 400)].map(|(pt, wt)| unsafe { CreateFontW(-(pt * DPI.load(Relaxed) + 36) / 72, 0, 0, 0, wt, 0, 0, 0, DEFAULT_CHARSET as u32, 0, 0, CLEARTYPE_QUALITY as u32, 0, w("Segoe UI").as_ptr()) }))[f as usize])
 }
 
 // ---- colours ----------------------------------------------------------------------------------
@@ -32,6 +32,9 @@ pub const THEMES: [(&str, Pal); 9] = [("Light", LIGHT), ("Dark", DARK),
 ];
 pub fn theme_names() -> Vec<&'static str> { std::iter::once("System").chain(THEMES.iter().map(|t| t.0)).collect() }
 pub fn pal() -> Pal { PAL.get() }
+/// Whether the modern look is on: round shapes here, and a different main window.
+pub fn modern() -> bool { MODERN.get() }
+pub fn set_modern(on: bool) { if MODERN.replace(on) != on { for f in forms() { f.skin(); } } }
 pub fn blend(a: u32, b: u32, t: f32) -> u32 { let m = |s: u32| { let (x, y) = ((a >> s & 255) as f32, (b >> s & 255) as f32); ((x + (y - x) * t) as u32) << s }; m(0) | m(8) | m(16) }
 fn system_dark() -> bool { unsafe { let (mut v, mut n) = (1u32, 4u32); RegGetValueW(HKEY_CURRENT_USER, w(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize").as_ptr(), w("AppsUseLightTheme").as_ptr(), RRF_RT_REG_DWORD, null_mut(), &mut v as *mut u32 as *mut c_void, &mut n) == 0 && v == 0 } }
 pub fn set_theme(mode: &str) {
@@ -41,7 +44,7 @@ pub fn set_theme(mode: &str) {
     }
     for f in forms() { f.skin(); }
 }
-pub fn title_bar(h: HWND) { let p = pal(); let d = p.dark as i32; const NORMAL: u32 = 0xffff_ffff; unsafe { DwmSetWindowAttribute(h, 20, &d as *const i32 as *const c_void, 4); for (a, v) in [(35, p.bg), (36, p.text), (34, p.line)] { let v = if p.own { v } else { NORMAL }; DwmSetWindowAttribute(h, a, &v as *const u32 as *const c_void, 4); } } }
+pub fn title_bar(h: HWND) { let p = pal(); let d = p.dark as i32; const NORMAL: u32 = 0xffff_ffff; unsafe { DwmSetWindowAttribute(h, 20, &d as *const i32 as *const c_void, 4); for (a, v) in [(35, p.bg), (36, p.text), (34, if modern() { blend(p.bg, p.line, 0.6) } else { p.line })] { let v = if p.own || modern() { v } else { NORMAL }; DwmSetWindowAttribute(h, a, &v as *const u32 as *const c_void, 4); } } }
 pub fn theme(h: HWND, dark: &str, light: &str) { unsafe { SetWindowTheme(h, w(if pal().dark { dark } else { light }).as_ptr(), null()); } }
 pub fn skin_list(h: HWND) { unsafe { let p = pal(); theme(h, "DarkMode_Explorer", "Explorer"); theme(SendMessageW(h, LVM_GETHEADER, 0, 0) as HWND, "DarkMode_ItemsView", "ItemsView"); SendMessageW(h, LVM_SETBKCOLOR, 0, p.field as isize); SendMessageW(h, LVM_SETTEXTBKCOLOR, 0, p.field as isize); SendMessageW(h, LVM_SETTEXTCOLOR, 0, p.text as isize); } }
 
@@ -76,6 +79,35 @@ pub fn buffered(dc: HDC, r: RECT, f: impl FnOnce(HDC)) {
     unsafe { let (x, y) = (r.right - r.left, r.bottom - r.top); if x <= 0 || y <= 0 { return; } let m = CreateCompatibleDC(dc); let b = CreateCompatibleBitmap(dc, x, y); let o = SelectObject(m, b); SetViewportOrgEx(m, -r.left, -r.top, null_mut()); f(m); SetViewportOrgEx(m, 0, 0, null_mut()); BitBlt(dc, r.left, r.top, x, y, m, 0, 0, SRCCOPY); SelectObject(m, o); DeleteObject(b); DeleteDC(m); }
 }
 
+// Round shapes. The edge is a second, slightly larger shape underneath, which stays crisp at any scale.
+fn smooth(dc: HDC, f: impl FnOnce(*mut GpGraphics)) { unsafe { let mut g = null_mut(); if GdipCreateFromHDC(dc, &mut g) == 0 { GdipSetSmoothingMode(g, SmoothingModeAntiAlias); GdipSetPixelOffsetMode(g, PixelOffsetModeHalf); f(g); GdipDeleteGraphics(g); } } }
+fn with_path(r: RECT, rad: i32, outside: bool, f: impl FnOnce(*mut GpPath)) {
+    unsafe {
+        let (x, y, x1, y1) = (r.left as f32, r.top as f32, r.right as f32, r.bottom as f32); if x1 <= x || y1 <= y { return; } let d = (rad as f32 * 2.0).min(x1 - x).min(y1 - y).max(0.5); let mut p = null_mut(); GdipCreatePath(FillModeAlternate, &mut p); if outside { GdipAddPathRectangle(p, x, y, x1 - x, y1 - y); }
+        for (ax, ay, from) in [(x, y, 180.0), (x1 - d, y, 270.0), (x1 - d, y1 - d, 0.0), (x, y1 - d, 90.0)] { GdipAddPathArc(p, ax, ay, d, d, from, 90.0); } GdipClosePathFigure(p); f(p); GdipDeletePath(p);
+    }
+}
+fn paint_path(g: *mut GpGraphics, p: *mut GpPath, argb: u32) { unsafe { let mut b: *mut GpSolidFill = null_mut(); GdipCreateSolidFill(argb, &mut b); GdipFillPath(g, b as *mut GpBrush, p); GdipDeleteBrush(b as *mut GpBrush); } }
+/// A filled shape with round corners and a thin edge.
+pub fn round(dc: HDC, r: RECT, rad: i32, c: u32, edge: u32) { smooth(dc, |g| if edge == c { with_path(r, rad, false, |p| paint_path(g, p, Pen32::argb(c))); } else { with_path(r, rad, false, |p| paint_path(g, p, Pen32::argb(edge))); with_path(grow(r, -1, -1), rad - 1, false, |p| paint_path(g, p, Pen32::argb(c))); }); }
+/// Fills the part of a round shape between two heights, up to a position that may lie within a pixel.
+pub fn round_part(dc: HDC, r: RECT, rad: i32, top: i32, bottom: i32, to: f64, c: u32, back: u32) {
+    let to = to.min(r.right as f64); let whole = to.floor() as i32; let part = (to - whole as f64) as f32; if to <= r.left as f64 { return; }
+    smooth(dc, |g| with_path(r, rad, false, |p| unsafe { GdipSetClipRect(g, r.left as f32, top as f32, (whole - r.left) as f32, (bottom - top) as f32, CombineModeReplace); if whole > r.left { paint_path(g, p, Pen32::argb(c)); } if part > 0.02 { GdipSetClipRect(g, whole as f32, top as f32, 1.0, (bottom - top) as f32, CombineModeReplace); paint_path(g, p, Pen32::argb(blend(back, c, part))); } }));
+}
+/// Rounds off something square that has already been drawn, and gives it an edge.
+pub fn corners(dc: HDC, r: RECT, rad: i32, back: u32, edge: u32) { smooth(dc, |g| { with_path(grow(r, -1, -1), rad - 1, false, |p| unsafe { GdipAddPathRectangle(p, r.left as f32, r.top as f32, (r.right - r.left) as f32, (r.bottom - r.top) as f32); paint_path(g, p, Pen32::argb(edge)); }); with_path(r, rad, true, |p| paint_path(g, p, Pen32::argb(back))); }); }
+/// A dashed outline, for a place to drop things.
+pub fn dashed(dc: HDC, r: RECT, rad: i32, c: u32) { smooth(dc, |g| with_path(grow(r, -1, -1), rad, false, |p| unsafe { let mut n = null_mut(); GdipCreatePen1(Pen32::argb(c), (s(3) as f32 / 2.0).max(1.0), UnitWorld, &mut n); GdipSetPenDashStyle(n, DashStyleDash); GdipDrawPath(g, n, p); GdipDeletePen(n); })); }
+/// A line over a soft fill, oldest value first.
+pub fn graph(dc: HDC, r: RECT, v: &[f64], slots: usize, c: u32) {
+    let top = v.iter().cloned().fold(1.0, f64::max); if v.len() < 2 { return; } let (x1, y1) = (r.right as f32, r.bottom as f32); let step = (r.right - r.left) as f32 / (slots.max(2) - 1) as f32;
+    let mut p: Vec<PointF> = v.iter().enumerate().map(|(i, k)| PointF { X: x1 - (v.len() - 1 - i) as f32 * step, Y: y1 - 1.0 - (*k / top) as f32 * ((r.bottom - r.top) as f32 - 3.0) }).collect(); let (first, last) = (p[0].X, p[p.len() - 1].X);
+    smooth(dc, |g| unsafe { let mut n = null_mut(); GdipCreatePen1(Pen32::argb(c), (s(3) as f32 / 2.0).max(1.2), UnitWorld, &mut n); GdipSetPenLineJoin(n, LineJoinRound); GdipDrawLines(g, n, p.as_ptr(), p.len() as i32); GdipDeletePen(n); p.push(PointF { X: last, Y: y1 }); p.push(PointF { X: first, Y: y1 }); let mut b: *mut GpSolidFill = null_mut(); GdipCreateSolidFill(Pen32::argb(c) & 0x00ff_ffff | 0x3000_0000, &mut b); GdipFillPolygon(g, b as *mut GpBrush, p.as_ptr(), p.len() as i32, FillModeAlternate); GdipDeleteBrush(b as *mut GpBrush); });
+}
+/// A box in the look that is on: square, or with round corners over `back`.
+pub fn boxed(dc: HDC, r: RECT, c: u32, edge: u32, back: u32) { if modern() { fill(dc, r, back); round(dc, r, s(6), c, edge); } else { fill(dc, r, c); frame(dc, r, edge); } }
+
 /// A GDI+ surface with a 32-unit grid, for the line icons.
 struct Pen32 { g: *mut GpGraphics }
 impl Pen32 {
@@ -101,6 +133,26 @@ fn draw_icon(g: &Pen32, n: &str, on: bool) {
         _ => { let f = match n { "Compressed" => warn, "Documents" => a, "Music" => c(0x9370DB), "Programs" => good, "Video" => bad, _ => t }; g.poly(f, &[(3.0, 7.0), (12.0, 7.0), (15.0, 10.0), (29.0, 10.0), (29.0, 26.0), (3.0, 26.0)]); g.boxed(0x46ff_ffff, 3.0, 13.0, 26.0, 13.0); }
     }
 }
+/// One-colour line icons for the modern look.
+fn draw_glyph(g: &Pen32, n: &str, k: u32) {
+    let l = |p: &[(f32, f32)]| g.lines(k, p); let dot = |x: f32, y: f32, d: f32| g.solid(Pen32::argb(k), |b| unsafe { GdipFillEllipse(g.g, b, x - d / 2.0, y - d / 2.0, d, d); }); let arc = |x: f32, y: f32, d: f32, a: f32, w: f32| g.pen(k, |q| unsafe { GdipDrawArc(g.g, q, x, y, d, d, a, w); });
+    let square = |x: f32, y: f32, x1: f32, y1: f32| l(&[(x, y), (x1, y), (x1, y1), (x, y1), (x, y), (x1, y)]); let page = || l(&[(19.0, 4.0), (7.0, 4.0), (7.0, 28.0), (25.0, 28.0), (25.0, 10.0), (19.0, 4.0), (19.0, 10.0), (25.0, 10.0)]);
+    match n {
+        "menu" => for y in [9.0, 16.0, 23.0] { l(&[(5.0, y), (27.0, y)]); }, "side" => { square(4.0, 6.0, 28.0, 26.0); l(&[(12.0, 6.0), (12.0, 26.0)]); } "plus" => { l(&[(16.0, 6.0), (16.0, 26.0)]); l(&[(6.0, 16.0), (26.0, 16.0)]); } "down" => l(&[(8.0, 12.5), (16.0, 20.5), (24.0, 12.5)]),
+        "search" => { g.ring(k, 5.0, 5.0, 16.0); l(&[(19.0, 19.0), (27.0, 27.0)]); } "x" => { l(&[(8.0, 8.0), (24.0, 24.0)]); l(&[(24.0, 8.0), (8.0, 24.0)]); } "more" => for y in [7.0, 16.0, 25.0] { dot(16.0, y, 4.6); }, "pause" => for x in [11.0, 21.0] { g.boxed(Pen32::argb(k), x - 2.2, 7.0, 4.4, 18.0); }
+        "play" => { let q = [(11.0, 7.0), (25.0, 16.0), (11.0, 25.0), (11.0, 7.0), (25.0, 16.0)]; g.poly(k, &q[..3]); l(&q); } "check" => l(&[(6.0, 17.0), (13.0, 24.0), (26.0, 9.0)]), "alert" => { g.ring(k, 4.0, 4.0, 24.0); l(&[(16.0, 10.0), (16.0, 17.0)]); dot(16.0, 22.0, 3.4); }
+        "open" => { l(&[(14.0, 7.0), (6.0, 7.0), (6.0, 26.0), (25.0, 26.0), (25.0, 18.0)]); l(&[(19.0, 5.0), (27.0, 5.0), (27.0, 13.0)]); l(&[(27.0, 5.0), (15.0, 17.0)]); } "folder" => l(&[(4.0, 25.0), (4.0, 7.0), (12.0, 7.0), (15.0, 11.0), (28.0, 11.0), (28.0, 25.0), (4.0, 25.0), (4.0, 7.0)]),
+        "bin" => { l(&[(5.0, 9.0), (27.0, 9.0)]); l(&[(12.0, 9.0), (12.0, 5.0), (20.0, 5.0), (20.0, 9.0)]); l(&[(8.0, 9.0), (9.5, 27.0), (22.5, 27.0), (24.0, 9.0)]); } "broom" => { l(&[(5.0, 9.0), (21.0, 9.0)]); l(&[(5.0, 16.0), (15.0, 16.0)]); l(&[(5.0, 23.0), (12.0, 23.0)]); l(&[(17.0, 21.0), (21.0, 25.0), (28.0, 16.0)]); }
+        "clock" => { g.ring(k, 4.0, 4.0, 24.0); l(&[(16.0, 9.0), (16.0, 16.0), (21.0, 19.0)]); } "sliders" => for (y, x) in [(8.0, 20.0), (16.0, 11.0), (24.0, 20.0)] { l(&[(4.0, y), (x - 3.0, y)]); l(&[(x + 3.0, y), (28.0, y)]); g.ring(k, x - 3.0, y - 3.0, 6.0); }, "stop" => { g.boxed(Pen32::argb(k), 8.0, 8.0, 16.0, 16.0); square(8.0, 8.0, 24.0, 24.0); }
+        "sort" => { l(&[(5.0, 8.0), (27.0, 8.0)]); l(&[(5.0, 16.0), (20.0, 16.0)]); l(&[(5.0, 24.0), (13.0, 24.0)]); } "queue" => { l(&[(5.0, 8.0), (27.0, 8.0)]); l(&[(5.0, 16.0), (15.0, 16.0)]); l(&[(5.0, 24.0), (15.0, 24.0)]); l(&[(20.0, 14.5), (27.5, 19.5), (20.0, 24.5), (20.0, 14.5), (27.5, 19.5)]); }
+        "all" => { l(&[(16.0, 4.0), (16.0, 18.0)]); l(&[(10.0, 12.5), (16.0, 18.5), (22.0, 12.5)]); l(&[(4.0, 19.0), (4.0, 27.0), (28.0, 27.0), (28.0, 19.0)]); }
+        "Compressed" => { square(6.0, 4.0, 26.0, 28.0); for y in [5.0, 11.0] { l(&[(16.0, y), (17.8, y)]); l(&[(14.2, y + 3.0), (16.0, y + 3.0)]); } square(13.0, 18.0, 19.0, 23.0); } "Documents" => { page(); l(&[(11.5, 16.0), (20.5, 16.0)]); l(&[(11.5, 22.0), (20.5, 22.0)]); }
+        "Music" => { g.ring(k, 5.0, 20.0, 7.0); g.ring(k, 19.0, 17.0, 7.0); l(&[(12.0, 23.0), (12.0, 7.5), (26.0, 4.5), (26.0, 20.5)]); l(&[(12.0, 12.5), (26.0, 9.5)]); } "Programs" => { square(4.0, 6.0, 28.0, 26.0); l(&[(4.0, 12.0), (28.0, 12.0)]); l(&[(9.0, 16.5), (12.5, 19.0), (9.0, 21.5)]); l(&[(16.0, 21.5), (21.0, 21.5)]); }
+        "Video" => { square(4.0, 6.0, 28.0, 26.0); let q = [(13.0, 11.0), (21.0, 16.0), (13.0, 21.0), (13.0, 11.0), (21.0, 16.0)]; g.poly(k, &q[..3]); l(&q); } "torrent" => { arc(6.0, 4.0, 20.0, 180.0, 180.0); arc(12.0, 10.0, 8.0, 180.0, 180.0); for x in [6.0, 20.0] { l(&[(x, 14.0), (x, 27.0), (x + 6.0, 27.0), (x + 6.0, 14.0)]); l(&[(x, 21.0), (x + 6.0, 21.0)]); } }
+        "tag" => { l(&[(5.0, 5.0), (16.0, 5.0), (28.0, 17.0), (17.0, 28.0), (5.0, 16.0), (5.0, 5.0), (16.0, 5.0)]); dot(11.0, 11.0, 4.0); } _ => page(),
+    }
+}
+pub fn glyph(dc: HDC, n: &str, x: i32, y: i32, px: i32, c: u32) { unsafe { let mut g = null_mut(); if GdipCreateFromHDC(dc, &mut g) == 0 { draw_glyph(&Pen32::new(g, x, y, px), n, c); GdipDeleteGraphics(g); } } }
 pub fn icon_at(dc: HDC, n: &str, x: i32, y: i32, px: i32, on: bool) { unsafe { let mut g = null_mut(); if GdipCreateFromHDC(dc, &mut g) == 0 { draw_icon(&Pen32::new(g, x, y, px), n, on); GdipDeleteGraphics(g); } } }
 pub fn make_icon(n: &str, px: i32) -> HICON {
     unsafe { let (mut b, mut g, mut i): (*mut GpBitmap, *mut GpGraphics, HICON) = (null_mut(), null_mut(), null_mut()); GdipCreateBitmapFromScan0(px, px, 0, 0x26200A, null(), &mut b); GdipGetImageGraphicsContext(b as *mut GpImage, &mut g); draw_icon(&Pen32::new(g, 0, 0, px), n, true); GdipDeleteGraphics(g); GdipCreateHICONFromBitmap(b, &mut i); GdipDisposeImage(b as *mut GpImage); i }
@@ -140,7 +192,7 @@ unsafe extern "system" fn list_proc(h: HWND, m: u32, wp: WPARAM, l: LPARAM, _: u
 unsafe extern "system" fn combo_proc(h: HWND, m: u32, wp: WPARAM, l: LPARAM, _: usize, _: usize) -> LRESULT {
     match m {
         WM_PAINT => {
-            let mut ps = zeroed(); let dc = BeginPaint(h, &mut ps); let r = client(h); buffered(dc, r, |dc| { let p = pal(); let off = IsWindowEnabled(h) == 0; let open = send(h, CB_GETDROPPEDSTATE, 0, 0) != 0; fill(dc, r, if off { p.bg } else { p.field }); frame(dc, r, if !off && (open || GetFocus() == h) { p.accent } else { p.line }); let ink = if off { blend(p.text, p.bg, 0.55) } else { p.text };
+            let mut ps = zeroed(); let dc = BeginPaint(h, &mut ps); let r = client(h); buffered(dc, r, |dc| { let p = pal(); let off = IsWindowEnabled(h) == 0; let open = send(h, CB_GETDROPPEDSTATE, 0, 0) != 0; boxed(dc, r, if off { p.bg } else { p.field }, if !off && (open || GetFocus() == h) { p.accent } else { p.line }, p.bg); let ink = if off { blend(p.text, p.bg, 0.55) } else { p.text };
                 let k = send(h, CB_GETCURSEL, 0, 0); if k >= 0 { let n = send(h, CB_GETLBTEXTLEN, k as usize, 0).max(0) as usize; let mut b = vec![0u16; n + 1]; send(h, CB_GETLBTEXT, k as usize, b.as_mut_ptr() as isize); text(dc, &from_w(&b), rect(s(7), 0, r.right - s(22), r.bottom), ink, Face::Normal, LINE); }
                 let mut g = null_mut(); if GdipCreateFromHDC(dc, &mut g) == 0 { let z = s(16); Pen32::new(g, r.right - z - s(5), (r.bottom - z) / 2, z).lines(ink, &[(9.0, 12.5), (16.0, 19.5), (23.0, 12.5)]); GdipDeleteGraphics(g); } }); EndPaint(h, &ps); return 0;
         }
@@ -168,7 +220,7 @@ fn draw_row(h: HWND, dc: HDC, row: usize, src: &dyn Rows) {
 }
 
 pub fn tick_box(dc: HDC, b: RECT, on: bool) {
-    let p = pal(); fill(dc, b, if on { p.accent } else { p.field }); frame(dc, b, if on { p.accent } else { p.sub }); if !on { return; }
+    let p = pal(); let (c, e) = if on { (p.accent, p.accent) } else { (p.field, p.sub) }; if modern() { round(dc, b, s(4), c, e); } else { fill(dc, b, c); frame(dc, b, e); } if !on { return; }
     unsafe { let mut g = null_mut(); if GdipCreateFromHDC(dc, &mut g) == 0 { let q = Pen32::new(g, b.left, b.top, b.right - b.left); let mut n = null_mut(); GdipCreatePen1(Pen32::argb(p.accent_text), 4.5, UnitWorld, &mut n); let v = [PointF { X: 7.0, Y: 16.5 }, PointF { X: 13.5, Y: 23.5 }, PointF { X: 25.5, Y: 9.0 }]; GdipDrawLines(q.g, n, v.as_ptr(), 3); GdipDeletePen(n); GdipDeleteGraphics(g); } }
 }
 
@@ -274,7 +326,7 @@ impl Form {
     }
     fn paint(&self, dc: HDC) {
         let p = pal(); fill(dc, client(self.hwnd()), p.bg); if !self.tabs.borrow().is_empty() { let r = client(self.hwnd()); fill(dc, rect(0, s(35), r.right, s(35) + 1), p.line); }
-        for c in self.all.borrow().iter() { if c.kind == Kind::Field && unsafe { GetWindowLongW(c.h, GWL_STYLE) } as u32 & WS_VISIBLE != 0 { let r = grow(place(c.h, self.hwnd()), s(5), s(4)); let off = unsafe { IsWindowEnabled(c.h) } == 0; fill(dc, r, if off { p.bg } else { p.field }); frame(dc, r, if unsafe { GetFocus() } == c.h { p.accent } else { p.line }); } }
+        for c in self.all.borrow().iter() { if c.kind == Kind::Field && unsafe { GetWindowLongW(c.h, GWL_STYLE) } as u32 & WS_VISIBLE != 0 { let r = grow(place(c.h, self.hwnd()), s(5), s(4)); let off = unsafe { IsWindowEnabled(c.h) } == 0; boxed(dc, r, if off { p.bg } else { p.field }, if unsafe { GetFocus() } == c.h { p.accent } else { p.line }, p.bg); } }
     }
     fn draw_button(&self, d: &NMCUSTOMDRAW, kind: Kind, id: i32) {
         let p = pal(); let (h, r) = (d.hdr.hwndFrom, client(d.hdr.hwndFrom)); let t = window_text(h); let (off, hot, down) = (d.uItemState & CDIS_DISABLED != 0, d.uItemState & CDIS_HOT != 0, d.uItemState & CDIS_SELECTED != 0); let focus = d.uItemState & CDIS_FOCUS != 0 && send(h, WM_QUERYUISTATE, 0, 0) & UISF_HIDEFOCUS as isize == 0; let on = send(h, BM_GETCHECK, 0, 0) == 1;
@@ -283,9 +335,9 @@ impl Form {
                 fill(dc, r, p.bg); let z = s(16); let y = (r.bottom - z) / 2; tick_box(dc, rect(0, y, z, y + z), on);
                 let q = rect(z + s(7), 0, r.right, r.bottom); text(dc, &t, q, if off { p.sub } else { p.text }, Face::Normal, LINE); if focus { let x = (q.left + text_width(&t, Face::Normal) + 3).min(r.right); frame(dc, rect(q.left - 3, s(3), x, r.bottom - s(3)), p.sub); }
             }
-            Kind::Tab => { fill(dc, r, p.bg); text(dc, &t, r, if on || hot { p.text } else { p.sub }, Face::Normal, DT_SINGLELINE | DT_VCENTER | DT_CENTER); if on { fill(dc, rect(s(6), r.bottom - s(3), r.right - s(6), r.bottom), p.accent); } if focus { frame(dc, grow(r, -3, -5), p.sub); } }
+            Kind::Tab => { fill(dc, r, p.bg); if modern() && (on || hot) { round(dc, rect(s(2), s(2), r.right - s(2), r.bottom - s(4)), s(6), if on { p.sel } else { p.hover }, if on { p.sel } else { p.hover }); } text(dc, &t, if modern() { rect(0, 0, r.right, r.bottom - s(2)) } else { r }, if on || hot { p.text } else { p.sub }, Face::Normal, DT_SINGLELINE | DT_VCENTER | DT_CENTER); if on && !modern() { fill(dc, rect(s(6), r.bottom - s(3), r.right - s(6), r.bottom), p.accent); } if focus { frame(dc, grow(r, -3, -5), p.sub); } }
             _ => {
-                let main = id == self.main.get() && !off; fill(dc, r, if off { p.panel } else if down { p.sel } else if main { if hot { blend(p.accent, 0xffffff, 0.15) } else { p.accent } } else if hot { p.hover } else { p.panel }); frame(dc, r, if main { p.accent } else { p.line });
+                let main = id == self.main.get() && !off; boxed(dc, r, if off { p.panel } else if down { p.sel } else if main { if hot { blend(p.accent, 0xffffff, 0.15) } else { p.accent } } else if hot { p.hover } else { p.panel }, if main { p.accent } else { p.line }, p.bg);
                 text(dc, &t, r, if off { blend(p.text, p.panel, 0.55) } else if main && !down { p.accent_text } else { p.text }, Face::Normal, DT_SINGLELINE | DT_VCENTER | DT_CENTER); if focus { frame(dc, grow(r, -3, -3), if main { p.accent_text } else { p.sub }); }
             }
         });
