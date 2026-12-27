@@ -17,7 +17,8 @@ Fast downloads, videos and torrents for Windows, in one small program with a cla
 - Batch downloads (`episode*.mkv`), a site grabber, and import and export of lists, including `.ef2` files.
 
 **Torrents**
-- `.torrent` files and magnet links: add them from the menu, by dragging, from the clipboard or from the browser. Choose which files you want.
+- `.torrent` files and magnet links: add them from the menu, by dragging, from the clipboard or from the browser. Choose which files you want, also after the download has started.
+- Download in sequential order, or get the first and last pieces first, to watch a video while it is still coming in.
 - Finds people through trackers, DHT and each other. Every piece is checked, and people who send bad data are dropped.
 - Shares finished torrents until a ratio you choose, with an upload limit. Sharing can be turned off.
 

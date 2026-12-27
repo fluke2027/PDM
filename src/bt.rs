@@ -1,7 +1,7 @@
 //! Torrent files and magnet links: the bencode format, metadata, and where each byte belongs on disk.
 //! Written from the public BitTorrent specifications (BEP 3, 9, 12, 47).
 use crate::{http::{safe_name, unescape}, sys::*};
-use std::{collections::{HashMap, HashSet}, fs, io, os::windows::fs::{FileExt, OpenOptionsExt}, path::PathBuf, ptr::null_mut, sync::{Arc, Mutex, RwLock}};
+use std::{collections::{HashMap, HashSet}, fs, io, os::windows::fs::{FileExt, OpenOptionsExt}, path::PathBuf, ptr::null_mut, sync::{atomic::{AtomicBool, Ordering::*}, Arc, Mutex, RwLock}};
 use windows_sys::Win32::Security::Cryptography::*;
 
 #[derive(Clone, Debug, PartialEq)] pub enum Ben { Int(i64), Str(Vec<u8>), List(Vec<Ben>), Dict(Vec<(Vec<u8>, Ben)>) }
@@ -60,6 +60,10 @@ impl Meta {
     }
     pub fn size_of(&self, i: usize) -> i64 { self.piece.min(self.total - i as i64 * self.piece) }
     pub fn pieces(&self) -> usize { self.sums.len() }
+    /// The pieces at both ends of every file that isn't skipped: a hundredth of the file at each end, and at least one. Players look there first.
+    pub fn edges(&self, skip: &HashSet<usize>) -> Vec<bool> { let mut v = vec![false; self.pieces()]; for (i, f) in self.files.iter().enumerate() { if !skip.contains(&i) && !f.pad && f.len > 0 { let (a, b) = ((f.start / self.piece) as usize, ((f.start + f.len - 1) / self.piece) as usize); let n = ((f.len / 100 + self.piece - 1) / self.piece).max(1) as usize; v[a..=(a + n - 1).min(b)].fill(true); v[(b + 1).saturating_sub(n).max(a)..=b].fill(true); } } v }
+    /// How much of each file is in the pieces that are there.
+    pub fn parts(&self, have: &[bool]) -> Vec<f64> { self.files.iter().map(|f| if f.len == 0 { 1.0 } else { let mut n = 0; for i in f.start / self.piece..=(f.start + f.len - 1) / self.piece { if have.get(i as usize) == Some(&true) { n += ((i + 1) * self.piece).min(f.start + f.len) - (i * self.piece).max(f.start); } } n as f64 / f.len as f64 }).collect() }
     /// Which pieces are needed for the files that aren't skipped.
     pub fn wanted(&self, skip: &HashSet<usize>) -> Vec<bool> { let mut v = vec![false; self.pieces()]; for (i, f) in self.files.iter().enumerate() { if !skip.contains(&i) && !f.pad && f.len > 0 { v[(f.start / self.piece) as usize..=((f.start + f.len - 1) / self.piece) as usize].fill(true); } } v }
     /// A .torrent file with this content.
@@ -82,13 +86,23 @@ impl Magnet {
     fn hash(h: &str) -> Option<[u8; 20]> { let mut o = [0; 20]; if h.len() == 40 && h.is_ascii() { for (i, o) in o.iter_mut().enumerate() { *o = u8::from_str_radix(&h[2 * i..2 * i + 2], 16).ok()?; } Some(o) } else if h.len() == 32 { let (mut n, mut k, mut i) = (0u32, 0, 0); for c in h.bytes() { n = n << 5 | match c { b'a'..=b'z' => c - b'a', b'2'..=b'7' => c - b'2' + 26, _ => return None } as u32; k += 5; if k >= 8 { k -= 8; o[i] = (n >> k) as u8; i += 1; n &= (1 << k) - 1; } } Some(o) } else { None } }
     pub fn text(&self) -> String { let e = |s: &str| s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect::<String>(); let mut s = format!("magnet:?xt=urn:btih:{}", hex(&self.hash)); if !self.name.is_empty() { s += &format!("&dn={}", e(&self.name)); } for t in &self.trackers { s += &format!("&tr={}", e(t)); } s }
 }
+pub fn show_skip(s: &HashSet<usize>) -> String { let mut v: Vec<_> = s.iter().copied().collect(); v.sort(); v.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(",") }
 pub fn parse_skip(s: &str) -> HashSet<usize> { s.split(',').filter_map(|x| x.parse().ok()).collect() }
 
 /// Reads and writes torrent data. Parts that belong to skipped files go to temporary files that are deleted at the end.
-pub struct Store { pub meta: Arc<Meta>, base: Mutex<PathBuf>, skip: HashSet<usize>, open: Mutex<Vec<(usize, bool, Arc<fs::File>)>>, gate: RwLock<()> }
+pub struct Store { pub meta: Arc<Meta>, base: Mutex<PathBuf>, skip: Mutex<HashSet<usize>>, open: Mutex<Vec<(usize, bool, Arc<fs::File>)>>, gate: RwLock<()>, /** Finished: nothing is written any more. */ frozen: AtomicBool }
 impl Store {
-    pub fn new(meta: Arc<Meta>, base: PathBuf, skip: HashSet<usize>) -> Store { Store { meta, base: Mutex::new(base), skip, open: Mutex::default(), gate: RwLock::default() } }
-    pub fn path(&self, i: usize) -> PathBuf { let b = self.base.lock().unwrap(); if self.meta.single { b.clone() } else if self.skip.contains(&i) { b.join(format!("~skipped-{i}")) } else { b.join(&self.meta.files[i].path) } }
+    pub fn new(meta: Arc<Meta>, base: PathBuf, skip: HashSet<usize>) -> Store { Store { meta, base: Mutex::new(base), skip: Mutex::new(skip), open: Mutex::default(), gate: RwLock::default(), frozen: AtomicBool::new(false) } }
+    fn skips(&self, i: usize) -> bool { self.skip.lock().unwrap().contains(&i) }
+    /// Changes which files are skipped. What is already there moves between the file and its temporary place; if one can't move, all go back.
+    pub fn choose(&self, new: &HashSet<usize>) -> io::Result<()> {
+        let _g = self.gate.write().unwrap(); self.close(); if self.meta.single { return Ok(()); } let old = self.skip.lock().unwrap().clone(); let b = self.base.lock().unwrap().clone(); let mut moved: Vec<(PathBuf, PathBuf)> = vec![];
+        for (i, f) in self.meta.files.iter().enumerate() {
+            if f.pad || old.contains(&i) == new.contains(&i) { continue; } let (real, aside) = (b.join(&f.path), b.join(format!("~skipped-{i}"))); let (from, to) = if new.contains(&i) { (real, aside) } else { (aside, real) }; if !from.exists() { continue; }
+            let r = to.parent().map_or(Ok(()), fs::create_dir_all).and_then(|_| fs::rename(&from, &to)); if let Err(e) = r { for (from, to) in moved.iter().rev() { let _ = fs::rename(to, from); } return Err(e); } moved.push((from, to));
+        } *self.skip.lock().unwrap() = new.clone(); Ok(())
+    }
+    pub fn path(&self, i: usize) -> PathBuf { let b = self.base.lock().unwrap(); if self.meta.single { b.clone() } else if self.skips(i) { b.join(format!("~skipped-{i}")) } else { b.join(&self.meta.files[i].path) } }
     fn file(&self, i: usize, write: bool) -> io::Result<Arc<fs::File>> {
         let mut o = self.open.lock().unwrap(); if let Some(k) = o.iter().position(|x| x.0 == i && (x.1 || !write)) { let x = o.remove(k); let f = x.2.clone(); o.push(x); return Ok(f); } let p = self.path(i);
         let f = if write { if let Some(d) = p.parent() { fs::create_dir_all(d)?; } let f = fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).share_mode(7).open(&p)?; let n = self.meta.files[i].len as u64; if f.metadata()?.len() != n { make_sparse(&f); f.set_len(n)?; } f } else { fs::OpenOptions::new().read(true).share_mode(7).open(&p)? };
@@ -98,13 +112,14 @@ impl Store {
         let _g = self.gate.read().unwrap();
         let end = at + len as i64; let fs = &self.meta.files; let mut i = fs.partition_point(|x| x.start + x.len <= at); while i < fs.len() && fs[i].start < end { let x = &fs[i]; let (a, b) = (at.max(x.start), end.min(x.start + x.len)); if b > a { f(i, (a - x.start) as u64, (a - at) as usize..(b - at) as usize)?; } i += 1; } Ok(())
     }
-    pub fn write(&self, at: i64, b: &[u8]) -> io::Result<()> { self.each(at, b.len(), |i, o, r| { if self.meta.files[i].pad { return Ok(()); } let f = self.file(i, true)?; let (mut o, mut b) = (o, &b[r]); while !b.is_empty() { let n = f.seek_write(b, o)?; if n == 0 { return Err(io::ErrorKind::WriteZero.into()); } b = &b[n..]; o += n as u64; } Ok(()) }) }
+    /// False if it came too late, when the torrent was already finished without it.
+    pub fn write(&self, at: i64, b: &[u8]) -> io::Result<bool> { let mut late = false; self.each(at, b.len(), |i, o, r| { late = self.frozen.load(Acquire); if late || self.meta.files[i].pad { return Ok(()); } let f = self.file(i, true)?; let (mut o, mut b) = (o, &b[r]); while !b.is_empty() { let n = f.seek_write(b, o)?; if n == 0 { return Err(io::ErrorKind::WriteZero.into()); } b = &b[n..]; o += n as u64; } Ok(()) }).map(|_| !late) }
     pub fn read(&self, at: i64, b: &mut [u8]) -> io::Result<()> { let n = b.len(); self.each(at, n, |i, o, r| { let b = &mut b[r]; if self.meta.files[i].pad { b.fill(0); return Ok(()); } let f = self.file(i, false)?; let (mut o, mut k) = (o, 0); while k < b.len() { let n = f.seek_read(&mut b[k..], o)?; if n == 0 { return Err(io::ErrorKind::UnexpectedEof.into()); } k += n; o += n as u64; } Ok(()) }) }
     pub fn check(&self, i: usize) -> io::Result<bool> { let (mut at, mut left) = (i as i64 * self.meta.piece, self.meta.size_of(i)); let mut b = vec![0; left.min(256 << 10) as usize]; let mut h = Sha1::new(); while left > 0 { let n = left.min(b.len() as i64) as usize; self.read(at, &mut b[..n])?; h.add(&b[..n]); at += n as i64; left -= n as i64; } Ok(h.done() == self.meta.sums[i]) }
     pub fn sync(&self) -> io::Result<()> { let v: Vec<_> = self.open.lock().unwrap().iter().filter(|x| x.1).map(|x| x.2.clone()).collect(); for f in v { f.sync_data()?; } Ok(()) }
     pub fn close(&self) { self.open.lock().unwrap().clear(); }
     /// Creates empty files, removes the leftovers of skipped ones, and closes everything.
-    pub fn finish(&self) -> io::Result<()> { self.sync()?; self.close(); for (i, f) in self.meta.files.iter().enumerate() { if f.pad { continue; } if self.skip.contains(&i) { let p = self.path(i); if !self.meta.single && p.exists() { fs::remove_file(p)?; } } else if f.len == 0 { let p = self.path(i); if let Some(d) = p.parent() { fs::create_dir_all(d)?; } if !p.exists() { fs::File::create(p)?; } } } Ok(()) }
+    pub fn finish(&self) -> io::Result<()> { { let _g = self.gate.write().unwrap(); self.frozen.store(true, Release); } self.sync()?; self.close(); for (i, f) in self.meta.files.iter().enumerate() { if f.pad { continue; } if self.skips(i) { let p = self.path(i); if !self.meta.single && p.exists() { fs::remove_file(p)?; } } else if f.len == 0 { let p = self.path(i); if let Some(d) = p.parent() { fs::create_dir_all(d)?; } if !p.exists() { fs::File::create(p)?; } } } Ok(()) }
     /// Runs `f`, which renames the data, while nobody is reading it. `f` returns the new place.
     pub fn relocate<E>(&self, f: impl FnOnce() -> Result<PathBuf, E>) -> Result<(), E> { let _g = self.gate.write().unwrap(); self.close(); let p = f()?; *self.base.lock().unwrap() = p; Ok(()) }
     /// Deletes this torrent's own files, and folders that end up empty. Anything else in there stays.

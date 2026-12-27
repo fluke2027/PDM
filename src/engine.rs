@@ -25,12 +25,12 @@ impl Segment {
 #[derive(Clone)]
 pub struct Data {
     pub url: String, pub final_url: String, pub file: String, pub folder: PathBuf, pub category: String, pub description: String, pub referer: String, pub user: String, pub password: String, pub agent: String, pub cookies: String,
-    pub etag: String, pub modified: String, pub error: String, pub size: i64, pub resumable: bool, pub queue: String, pub order: i64, pub limit: i64, pub note: String, pub kind: String, pub video: String, pub audio: String, pub parts: (u32, u32), /** Files of a torrent to leave out, by number. */ pub skip: String, pub uploaded: i64, /** Keep uploading when finished. */ pub seed: bool, pub seeding: bool, pub name_fixed: bool, pub captured: bool, pub connections: u32, pub status: Status,
+    pub etag: String, pub modified: String, pub error: String, pub size: i64, pub resumable: bool, pub queue: String, pub order: i64, pub limit: i64, pub note: String, pub kind: String, pub video: String, pub audio: String, pub parts: (u32, u32), /** Files of a torrent to leave out, by number. */ pub skip: String, pub uploaded: i64, /** Keep uploading when finished. */ pub seed: bool, pub seeding: bool, /** Torrents: get the pieces from first to last. */ pub seq: bool, /** Torrents: get both ends of every file before the rest. */ pub ends: bool, pub name_fixed: bool, pub captured: bool, pub connections: u32, pub status: Status,
     pub added: i64, pub tried: i64, pub completed: i64, pub segments: Vec<Segment>, pub speed: f64, pub sample: Option<(Instant, i64)>,
 }
 impl Default for Data {
     fn default() -> Self {
-        let s = String::new; Data { url: s(), final_url: s(), file: s(), folder: PathBuf::new(), category: s(), description: s(), referer: s(), user: s(), password: s(), agent: s(), cookies: s(), etag: s(), modified: s(), error: s(), size: -1, resumable: false, queue: s(), order: 0, limit: 0, note: s(), kind: s(), video: s(), audio: s(), parts: (0, 0), skip: s(), uploaded: 0, seed: false, seeding: false,
+        let s = String::new; Data { url: s(), final_url: s(), file: s(), folder: PathBuf::new(), category: s(), description: s(), referer: s(), user: s(), password: s(), agent: s(), cookies: s(), etag: s(), modified: s(), error: s(), size: -1, resumable: false, queue: s(), order: 0, limit: 0, note: s(), kind: s(), video: s(), audio: s(), parts: (0, 0), skip: s(), uploaded: 0, seed: false, seeding: false, seq: false, ends: false,
             name_fixed: false, captured: false, connections: 0, status: Status::Paused, added: now(), tried: 0, completed: 0, segments: vec![], speed: 0.0, sample: None }
     }
 }
@@ -42,7 +42,7 @@ impl Data {
     pub fn seconds_left(&self) -> Option<i64> { if !self.kind.is_empty() && self.status.active() && self.speed > 1.0 && self.parts.0 > 0 { return Some((self.done() as f64 / self.fraction() * (1.0 - self.fraction()) / self.speed) as i64); } if !self.status.active() || self.size <= 0 || self.speed < 1.0 { return None; } let s = (self.size - self.done()) as f64 / self.speed; if s > 8_640_000.0 { None } else { Some(s.max(0.0) as i64) } }
 }
 
-pub struct Item { pub id: String, data: Mutex<Data>, run: Mutex<Option<Arc<Transfer>>>, limiter: Limiter, pub(crate) swarm: Mutex<Option<Arc<Swarm>>> }
+pub struct Item { pub id: String, data: Mutex<Data>, run: Mutex<Option<Arc<Transfer>>>, limiter: Limiter, pub(crate) swarm: Mutex<Option<Arc<Swarm>>>, /** Held while the chosen files of a torrent change. True once a finished one is being put in place, when they can't. */ pub(crate) plan: Mutex<bool> }
 impl Item {
     pub fn swarm(&self) -> Option<Arc<Swarm>> { self.swarm.lock().unwrap().clone() }
     pub fn get(&self) -> MutexGuard<'_, Data> { self.data.lock().unwrap_or_else(|e| e.into_inner()) }
@@ -105,7 +105,7 @@ impl Engine {
         if d.kind == "torrent" { let m = bt::Magnet::parse(&d.url)?; if self.items().iter().any(|i| { let x = i.get(); x.kind == "torrent" && bt::Magnet::parse(&x.url).is_ok_and(|x| x.hash == m.hash) }) { return Err("This torrent is already in the list.".into()); } if d.file.is_empty() { d.file = if m.name.is_empty() { bt::hex(&m.hash) } else { m.name }; } else { d.name_fixed = true; } } else if !http::is_url(&d.url) { return Err("Only http, https and ftp addresses are supported.".into()); } if d.user.is_empty() { if let Some((u, n, p)) = http::split_login(&d.url) { d.url = u; d.user = n; d.password = p; } } let c = self.cfg();
         if d.kind == "torrent" { d.file = http::clean_name(&d.file); } else if d.file.is_empty() { d.file = http::name_from("", &d.url, &d.url, ""); } else { d.file = http::clean_name(&d.file); d.name_fixed = true; }
         if d.category.is_empty() { d.category = if d.kind == "torrent" { c.category_of_torrent(&d.file) } else { c.category_of(&d.file) }; } if d.folder.as_os_str().is_empty() { d.folder = c.folder_for(&d.category); }
-        let i = Arc::new(Item { id: random_id(), limiter: Limiter::new(d.limit), data: Mutex::new(d), run: Mutex::default(), swarm: Mutex::default() }); self.items.lock().unwrap().push(i.clone()); self.touch(); Ok(i)
+        let i = Arc::new(Item { id: random_id(), limiter: Limiter::new(d.limit), data: Mutex::new(d), run: Mutex::default(), swarm: Mutex::default(), plan: Mutex::default() }); self.items.lock().unwrap().push(i.clone()); self.touch(); Ok(i)
     }
 
     pub fn start(self: &Arc<Self>, i: &Arc<Item>) {
@@ -144,7 +144,7 @@ impl Engine {
             let mut run = i.run.lock().unwrap(); let mut d = i.get(); for s in &mut d.segments { s.active = false; s.reserved = s.pos; if !s.done() { s.doing = Doing::Idle; } } d.speed = 0.0; *run = None;
             match r { Ok(()) => { d.status = Status::Complete; d.completed = now(); d.queue.clear(); d.error.clear(); d.cookies.clear(); d.segments.clear(); } Err(Error::Stopped) => d.status = Status::Paused, Err(e) => { d.status = Status::Error; d.error = e.explain(); } }
         }
-        self.save(); *t.over.0.lock().unwrap() = true; t.over.1.notify_all(); self.touch(); self.emit(Event::Ended(i.clone()));
+        *i.plan.lock().unwrap() = false; self.save(); *t.over.0.lock().unwrap() = true; t.over.1.notify_all(); self.touch(); self.emit(Event::Ended(i.clone()));
     }
 
     fn emit(&self, e: Event) { if let Some(f) = &*self.ended.lock().unwrap() { f(e); } }
@@ -182,7 +182,7 @@ impl Engine {
         for i in self.items() {
             let file = i.run.lock().unwrap().as_ref().and_then(|t| t.file.lock().unwrap().clone()); let mut n = Node::new("d"); let d = i.get().clone();
             n.set("id", &i.id).set("url", &d.url).set("final", &d.final_url).set("file", &d.file).set("folder", d.folder.display()).set("cat", &d.category).set("desc", &d.description).set("ref", &d.referer).set("user", &d.user).set("pass", seal(&format!("{}|pass", i.id), &d.password)).set("ua", &d.agent).set("ck", if d.status == Status::Complete { String::new() } else { seal(&format!("{}|ck", i.id), &d.cookies) })
-                .set("etag", &d.etag).set("mod", &d.modified).set("err", &d.error).set("size", d.size).set("resumable", d.resumable).set("queue", &d.queue).set("order", d.order).set("limit", d.limit).set("note", &d.note).set("kind", &d.kind).set("video", &d.video).set("audio", &d.audio).set("got", d.parts.0).set("of", d.parts.1).set("skip", &d.skip).set("up", d.uploaded).set("seed", d.seed).set("fixed", d.name_fixed).set("conn", d.connections).set("status", format!("{:?}", d.status)).set("added", iso(d.added)).set("tried", iso(d.tried)).set("completed", iso(d.completed));
+                .set("etag", &d.etag).set("mod", &d.modified).set("err", &d.error).set("size", d.size).set("resumable", d.resumable).set("queue", &d.queue).set("order", d.order).set("limit", d.limit).set("note", &d.note).set("kind", &d.kind).set("video", &d.video).set("audio", &d.audio).set("got", d.parts.0).set("of", d.parts.1).set("skip", &d.skip).set("up", d.uploaded).set("seed", d.seed).set("seq", d.seq).set("ends", d.ends).set("fixed", d.name_fixed).set("conn", d.connections).set("status", format!("{:?}", d.status)).set("added", iso(d.added)).set("tried", iso(d.tried)).set("completed", iso(d.completed));
             if d.status != Status::Complete && d.kind.is_empty() { let mut s = d.segments; s.sort_by_key(|s| s.start); for s in s { let mut k = Node::new("s"); k.set("a", s.start).set("p", s.pos).set("b", s.end); n.kids.push(k); } }
             // Data must reach the disk before we record it as downloaded, or a power cut could leave a hole.
             if let Some(f) = file { if d.resumable && f.sync_data().is_err() { n.kids.clear(); } } root.kids.push(n);
@@ -216,8 +216,8 @@ impl Engine {
             let mut folder = PathBuf::from(a("folder")); if let Some((was, now, mine, here)) = &moved { folder = follow(&folder, was, now); if mine != here && !mine.as_os_str().is_empty() && e.attr("status") != "Complete" && segments.iter().all(|s| s.pos == s.start) && matches!(e.attr("got"), "" | "0") && folder.starts_with(mine) { folder = here.join(folder.strip_prefix(mine).unwrap()); } }   // one that has nothing yet goes to this PC's Downloads
             let queue = a("queue"); let num = |k| e.attr(k).parse().unwrap_or(0i64);
             let mut status = Status::parse(e.attr("status")); if status.active() { status = Status::Paused; }
-            items.push(Arc::new(Item { id, limiter: Limiter::new(num("limit")), swarm: Mutex::default(), run: Mutex::default(), data: Mutex::new(Data { url: a("url"), final_url: a("final"), file: http::clean_name(e.attr("file")), folder, category: sort.clone().filter(|_| e.attr("kind") == "torrent").unwrap_or_else(|| a("cat")), description: a("desc"), referer: a("ref"), user: a("user"), password: unseal(&format!("{}|pass", e.attr("id")), e.attr("pass")), agent: a("ua"),
-                cookies: unseal(&format!("{}|ck", e.attr("id")), e.attr("ck")), etag: a("etag"), modified: a("mod"), error: a("err"), size, resumable: b("resumable"), queue, order: num("order"), limit: num("limit"), note: a("note"), kind: a("kind"), video: a("video"), audio: a("audio"), parts: (num("got") as u32, num("of") as u32), skip: a("skip"), uploaded: num("up"), seed: b("seed"), name_fixed: b("fixed"), connections: e.attr("conn").parse().unwrap_or(0), status, added: from_iso(e.attr("added")), tried: from_iso(e.attr("tried")), completed: from_iso(e.attr("completed")), segments, ..Default::default() }) }));
+            items.push(Arc::new(Item { id, limiter: Limiter::new(num("limit")), swarm: Mutex::default(), plan: Mutex::default(), run: Mutex::default(), data: Mutex::new(Data { url: a("url"), final_url: a("final"), file: http::clean_name(e.attr("file")), folder, category: sort.clone().filter(|_| e.attr("kind") == "torrent").unwrap_or_else(|| a("cat")), description: a("desc"), referer: a("ref"), user: a("user"), password: unseal(&format!("{}|pass", e.attr("id")), e.attr("pass")), agent: a("ua"),
+                cookies: unseal(&format!("{}|ck", e.attr("id")), e.attr("ck")), etag: a("etag"), modified: a("mod"), error: a("err"), size, resumable: b("resumable"), queue, order: num("order"), limit: num("limit"), note: a("note"), kind: a("kind"), video: a("video"), audio: a("audio"), parts: (num("got") as u32, num("of") as u32), skip: a("skip"), uploaded: num("up"), seed: b("seed"), seq: b("seq"), ends: b("ends"), name_fixed: b("fixed"), connections: e.attr("conn").parse().unwrap_or(0), status, added: from_iso(e.attr("added")), tried: from_iso(e.attr("tried")), completed: from_iso(e.attr("completed")), segments, ..Default::default() }) }));
         }
     }
 
@@ -322,7 +322,9 @@ impl Transfer {
         let (mut n, mut busy) = (1, 0);
         loop {
             let name = if n == 1 { d.file.clone() } else { format!("{stem} ({n}){ext}") }; let to = d.folder.join(&name); if to.exists() { n += 1; continue; }
-            match move_new(part, &to) { Ok(()) => { self.item.get().file = name; return Ok(()); } Err(e) => { if to.exists() { continue; } busy += 1; if busy > 20 { return Err(e.into()); } thread::sleep(Duration::from_millis(250)); } }   // antivirus may hold it briefly
+            match move_new(part, &to) { Ok(()) => { let mut x = self.item.get(); x.file = name; x.note.clear(); return Ok(()); }
+                Err(e) => {   // antivirus may hold it briefly, and someone may be watching a video that was fetched in order: that one gets the time it needs
+                    if to.exists() { continue; } busy += 1; if busy > 20 { if d.kind != "torrent" || !matches!(e.raw_os_error(), Some(5 | 32)) { return Err(e.into()); } self.item.get().note = "Waiting for another program to close a file".into(); } if self.stop.stopped() && d.kind == "torrent" { self.item.get().note.clear(); return Err(Error::Stopped); } thread::sleep(Duration::from_millis(250)); } }
         }
     }
 }

@@ -10,7 +10,7 @@ pub fn routers() -> Vec<String> { ["router.bittorrent.com:6881", "dht.transmissi
 struct Partial { blocks: Vec<u8>, left: u32, from: Vec<u64> }
 #[derive(Clone)] struct Peer { addr: SocketAddr, client: String, down: i64, up: i64, was: (i64, i64), rate: (f64, f64), wants_us: bool, give: bool, choked: bool, ours: bool, done: f64 }
 #[derive(Clone)] struct Known { tries: u32, next: Instant, busy: bool, strikes: u32 }
-#[derive(Default)] struct St { have: Vec<bool>, want: Vec<bool>, seen: Vec<u16>, parts: HashMap<u32, Partial>, left: usize, peers: HashMap<u64, Peer>, known: HashMap<SocketAddr, Known>, log: Vec<u32>, info: Vec<Option<Vec<u8>>>, info_size: usize, info_at: Option<Instant>, info_from: HashSet<u64> }
+#[derive(Default)] struct St { have: Vec<bool>, want: Vec<bool>, /** From the first piece to the last. */ seq: bool, /** Pieces to get before all others. */ ends: Vec<bool>, seen: Vec<u16>, parts: HashMap<u32, Partial>, left: usize, peers: HashMap<u64, Peer>, known: HashMap<SocketAddr, Known>, log: Vec<u32>, info: Vec<Option<Vec<u8>>>, info_size: usize, info_at: Option<Instant>, info_from: HashSet<u64> }
 struct Track { url: String, next: Instant, last: Option<Instant>, started: bool, busy: bool, fails: u32, say: String }
 /// What the progress window shows about one person.
 #[derive(Clone, Debug, PartialEq)] pub struct Face { pub who: String, pub client: String, pub down: i64, pub rate_down: f64, pub rate_up: f64, pub done: f64 }
@@ -37,6 +37,11 @@ impl Swarm {
     pub fn store(&self) -> Option<&Store> { self.store.get() }
     /// Says where the data goes and what is there already; downloading begins once this is known.
     pub fn begin(&self, store: Store, have: Vec<bool>, want: Vec<bool>, given: i64) { let mut s = self.st.lock().unwrap(); s.left = want.iter().zip(&have).filter(|(w, h)| **w && !**h).count(); s.seen = vec![0; have.len()]; s.have = have; s.want = want; self.base_given.store(given, Relaxed); let _ = self.store.set(store); }
+    /// Changes what is wanted while it runs. Pieces that are there, or on their way, are kept.
+    pub fn rewant(&self, want: Vec<bool>) { let mut s = self.st.lock().unwrap(); s.left = want.iter().zip(&s.have).filter(|(w, h)| **w && !**h).count(); s.want = want; }
+    pub fn order(&self, seq: bool, ends: Vec<bool>) { let mut s = self.st.lock().unwrap(); s.seq = seq; s.ends = ends; }
+    /// The size of everything that is wanted.
+    pub fn total(&self) -> i64 { let Some(m) = self.meta.get() else { return 0 }; self.st.lock().unwrap().want.iter().enumerate().filter(|x| *x.1).map(|x| m.size_of(x.0)).sum() }
     pub fn left(&self) -> usize { self.st.lock().unwrap().left }
     pub fn uploaded(&self) -> i64 { self.base_given.load(Relaxed) + self.given.load(Relaxed) }
     pub fn have(&self) -> Vec<bool> { self.st.lock().unwrap().have.clone() }
@@ -108,18 +113,23 @@ impl Swarm {
     // ---- choosing what to ask for --------------------------------------------------------------
     /// The next block worth asking this peer for. Near the end, blocks others are slow with are asked for again.
     fn pick(&self, m: &Meta, s: &mut St, bits: &[u8], mine: &HashSet<(u32, u32)>) -> Option<(u32, u32)> {
-        let take = |i: u32, p: &mut Partial| p.blocks.iter().position(|&b| b == 0).map(|k| { p.blocks[k] = 1; (i, k as u32) }); let mut best: Option<(u32, u32)> = None; for (&i, p) in &s.parts { if bit(bits, i as usize) && p.blocks.contains(&0) && best.is_none_or(|b| p.left < b.1) { best = Some((i, p.left)); } } if let Some((i, _)) = best { return take(i, s.parts.get_mut(&i).unwrap()); }
-        let n = s.have.len(); let from = random() as usize % n.max(1); let mut rare: Option<(u16, usize)> = None; for k in 0..n { let i = (from + k) % n; if s.want[i] && !s.have[i] && bit(bits, i) && !s.parts.contains_key(&(i as u32)) && rare.is_none_or(|r| s.seen[i] < r.0) { rare = Some((s.seen[i], i)); } }
+        let take = |i: u32, p: &mut Partial| p.blocks.iter().position(|&b| b == 0).map(|k| { p.blocks[k] = 1; (i, k as u32) }); let n = s.have.len();
+        if s.seq || !s.ends.is_empty() {   // a fixed order: the ends of files first if that is chosen, then from the start
+            let ok = |i: &usize| s.want[*i] && !s.have[*i] && bit(bits, *i) && s.parts.get(&(*i as u32)).is_none_or(|p| p.blocks.contains(&0)); let first = (0..n).find(|i| s.ends.get(*i) == Some(&true) && ok(i)).or_else(|| if s.seq { (0..n).find(ok) } else { None });
+            if let Some(i) = first { let k = ((m.size_of(i) + BLOCK - 1) / BLOCK) as usize; return take(i as u32, s.parts.entry(i as u32).or_insert_with(|| Partial { blocks: vec![0; k], left: k as u32, from: vec![] })); }
+        }
+        let mut best: Option<(u32, u32)> = None; for (&i, p) in &s.parts { if s.want[i as usize] && bit(bits, i as usize) && p.blocks.contains(&0) && best.is_none_or(|b| p.left < b.1) { best = Some((i, p.left)); } } if let Some((i, _)) = best { return take(i, s.parts.get_mut(&i).unwrap()); }
+        let from = random() as usize % n.max(1); let mut rare: Option<(u16, usize)> = None; for k in 0..n { let i = (from + k) % n; if s.want[i] && !s.have[i] && bit(bits, i) && !s.parts.contains_key(&(i as u32)) && rare.is_none_or(|r| s.seen[i] < r.0) { rare = Some((s.seen[i], i)); } }
         if let Some((_, i)) = rare { let k = ((m.size_of(i) + BLOCK - 1) / BLOCK) as usize; let mut p = Partial { blocks: vec![0; k], left: k as u32, from: vec![] }; let r = take(i as u32, &mut p); s.parts.insert(i as u32, p); return r; }
-        if s.parts.len() < s.left { return None; } for (&i, p) in s.parts.iter_mut() { if bit(bits, i as usize) { if let Some(k) = (0..p.blocks.len()).find(|&k| p.blocks[k] < 3 && !mine.contains(&(i, k as u32))) { p.blocks[k] += 1; return Some((i, k as u32)); } } } None
+        let St { parts, want, left, .. } = s; if parts.keys().filter(|i| want[**i as usize]).count() < *left { return None; } for (&i, p) in parts.iter_mut() { if want[i as usize] && bit(bits, i as usize) { if let Some(k) = (0..p.blocks.len()).find(|&k| p.blocks[k] < 3 && !mine.contains(&(i, k as u32))) { p.blocks[k] += 1; return Some((i, k as u32)); } } } None
     }
     fn release(s: &mut St, v: impl IntoIterator<Item = (u32, u32)>) { for (i, k) in v { if let Some(b) = s.parts.get_mut(&i).and_then(|p| p.blocks.get_mut(k as usize)) { if *b != TAKEN && *b > 0 { *b -= 1; } } } }
 
     /// Stores a block; when it completes a piece, checks the piece before anyone hears about it.
     fn block(&self, id: u64, i: u32, k: u32, data: &[u8]) -> Result<(), Error> {
         let (m, st) = (self.meta.get().unwrap(), self.store.get().unwrap()); { let mut s = self.st.lock().unwrap(); let Some(p) = s.parts.get_mut(&i) else { return Ok(()) }; let b = &mut p.blocks[k as usize]; if *b == TAKEN { return Ok(()); } *b = TAKEN; if !p.from.contains(&id) { p.from.push(id); } }
-        st.write(i as i64 * m.piece + k as i64 * BLOCK, data)?; self.got.fetch_add(data.len() as i64, Relaxed); { let mut s = self.st.lock().unwrap(); let p = s.parts.get_mut(&i).unwrap(); p.left -= 1; if p.left > 0 { return Ok(()); } } let good = st.check(i as usize)?; let mut s = self.st.lock().unwrap(); let p = s.parts.remove(&i).unwrap();
-        if good { s.have[i as usize] = true; s.left = s.left.saturating_sub(1); s.log.push(i); } else { let alone = p.from.len() == 1; for f in p.from { if let Some(a) = s.peers.get(&f).map(|p| p.addr) { if let Some(k) = s.known.get_mut(&a) { k.strikes += if alone { 3 } else { 1 }; } } } } Ok(())
+        if !st.write(i as i64 * m.piece + k as i64 * BLOCK, data)? { return Ok(()); } self.got.fetch_add(data.len() as i64, Relaxed); { let mut s = self.st.lock().unwrap(); let p = s.parts.get_mut(&i).unwrap(); p.left -= 1; if p.left > 0 { return Ok(()); } } let good = st.check(i as usize)?; let mut s = self.st.lock().unwrap(); let p = s.parts.remove(&i).unwrap();
+        if good { s.have[i as usize] = true; if s.want[i as usize] { s.left = s.left.saturating_sub(1); } s.log.push(i); } else { let alone = p.from.len() == 1; for f in p.from { if let Some(a) = s.peers.get(&f).map(|p| p.addr) { if let Some(k) = s.known.get_mut(&a) { k.strikes += if alone { 3 } else { 1 }; } } } } Ok(())
     }
 
     // ---- one conversation ----------------------------------------------------------------------
