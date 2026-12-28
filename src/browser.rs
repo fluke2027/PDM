@@ -117,9 +117,10 @@ fn quote(s: &str) -> String { let mut o = String::from("\""); for c in s.chars()
 /// The capture rules from Options, for the extension.
 fn rules(home: &Path) -> String {
     let mut c = crate::config::Settings::default(); if let Some(x) = fs::read_to_string(home.join("settings.xml")).ok().and_then(|t| Node::parse(&t)) { c.load(&x); }
-    // The extensions of 1.1 and 1.2 restart themselves in the middle of a download when "version" is newer than theirs, so it stays at 1.2.0.
-    // They are replaced when the browser starts next. Later ones look at "current" and choose a quiet moment.
-    format!(r#","version":"1.2.0","current":"{}","types":{},"minMB":{},"skip":{},"key":{},"video":{}"#, env!("CARGO_PKG_VERSION"), quote(&c.capture_types), c.capture_from_mb, quote(&c.capture_skip), quote(&c.skip_key), c.video_button)
+    // Browsers keep running the background script they stored, even after a restart, while its manifest is read anew. So the extension compares "build"
+    // with the version written in the script itself. Those before 1.4.2 compared the manifest and never noticed; the other two make them reload once.
+    // Up to 1.2.0 they do that at once, looking at "version", which can leave one download to the browser. Later ones look at "current" and wait for a quiet moment.
+    format!(r#","version":"reload","current":"{0}-reload","build":"{0}","types":{1},"minMB":{2},"skip":{3},"key":{4},"video":{5}"#, env!("CARGO_PKG_VERSION"), quote(&c.capture_types), c.capture_from_mb, quote(&c.capture_skip), quote(&c.skip_key), c.video_button)
 }
 fn take(id: &str, m: &Json) -> Option<&'static str> {
     let mut x = Node::new(match m.get("type").str() { "video" => "video", "links" => "links", _ => "capture" }); x.set("kind", m.get("kind").str()).set("url", m.get("url").str()).set("ref", m.get("referrer").str()).set("name", m.get("filename").str()).set("ua", m.get("userAgent").str()).set("size", if let Json::Num(n) = m.get("size") { *n as i64 } else { -1 });
