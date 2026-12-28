@@ -1,5 +1,5 @@
 // Offers browser downloads, videos and links to PDM. If PDM can't take a download, the browser carries on as if nothing happened.
-const HOST = "app.pdm.host", BUILD = "1.5.0";   // the version of this script; the manifest can be newer than the script a browser has stored
+const HOST = "app.pdm.host", BUILD = "1.5.1";   // the version of this script; the manifest can be newer than the script a browser has stored
 const FIREFOX = !chrome.downloads.onDeterminingFilename;   // it can't hold a download back, and gets this extension from Mozilla, not from PDM's files
 const isMagnet = u => /^magnet:\?/i.test(u || "");
 const isWeb = u => /^https?:\/\//i.test(u || "");
@@ -47,13 +47,18 @@ function memory(name) {
 
 // ---- downloads ----
 // A download that answers a submitted form can't be fetched again with a plain request, so those stay in the browser.
-const posts = memory("posts"), skips = memory("skip");
+const posts = memory("posts"), skips = memory("skip"), born = Date.now(), asked = new Set(), answered = new Set(), bare = u => (u || "").split("#")[0];
 chrome.webRequest.onBeforeRequest.addListener(d => {
   if (d.type === "main_frame" && d.tabId >= 0) chrome.storage.session.remove("v" + d.tabId);
-  posts.change(m => { if (d.method === "GET") return m.delete(d.url); m.delete(d.url); m.set(d.url, Date.now()); });
+  const u = bare(d.url); if (waking()) asked.add(u);
+  posts.change(m => { if (d.method === "GET") return m.delete(u); m.delete(u); m.set(u, Date.now()); });
 }, { urls: ["http://*/*", "https://*/*"], types: ["main_frame", "sub_frame", "other"] });
 
-const isPost = async u => Date.now() - ((await posts.read()).get(u) || 0) < 300000;
+const isPost = async u => Date.now() - ((await posts.read()).get(bare(u)) || 0) < 300000;
+// When a download wakes this script, Firefox may tell of the download before the request it came from, and then a form's answer would look
+// like any other file. So a script that has just started waits for that request. An older one hears of them in the right order.
+const waking = () => Date.now() - born < 3000;
+async function settle(url) { const u = bare(url); while (waking() && !(asked.has(u) && answered.has(u))) await new Promise(r => setTimeout(r, 20)); }
 async function wants(item, name) {
   const url = item.finalUrl || item.url;
   if (item.incognito || item.byExtensionId || !isWeb(url) || await isPost(url) || Date.now() < ((await skips.read()).get("until") || 0)) return false;
@@ -67,11 +72,11 @@ async function wants(item, name) {
 async function hand(item, name) { const last = item.finalUrl || item.url, url = isWeb(item.url) && !await isPost(item.url) ? item.url : last, size = Math.max(item.totalBytes, item.fileSize); return send("download", { url, referrer: item.referrer || "", filename: name, size: size > 0 ? size : -1 }, [url, last], item.cookieStoreId); }
 if (FIREFOX) {
   // Firefox goes on with the download while PDM is asked, so nothing is lost if PDM isn't there. Once PDM has it, Firefox's own is dropped.
-  const sizes = memory("sizes"); chrome.webRequest.onHeadersReceived.addListener(d => { const n = +header(d, "content-length"); if (n > 0) sizes.change(m => { m.set(d.url, n); }); }, { urls: ["http://*/*", "https://*/*"], types: ["main_frame", "sub_frame", "other"] }, ["responseHeaders"]);
+  const sizes = memory("sizes"); chrome.webRequest.onHeadersReceived.addListener(d => { if (waking()) answered.add(bare(d.url)); const n = +header(d, "content-length"); if (n > 0) sizes.change(m => { m.set(d.url, n); }); }, { urls: ["http://*/*", "https://*/*"], types: ["main_frame", "sub_frame", "other"] }, ["responseHeaders"]);
   // It only tells the last address of a download, so the first one is remembered here.
   const began = memory("began"); chrome.webRequest.onBeforeRedirect.addListener(d => { if (!isWeb(d.redirectUrl)) return; began.change(m => { m.set(d.redirectUrl, m.get(d.url) || d.url); }); }, { urls: ["http://*/*", "https://*/*"], types: ["main_frame", "sub_frame", "other"] });
   const drop = async id => { await chrome.downloads.cancel(id).catch(() => {}); const [d] = await chrome.downloads.search({ id }); if (d && d.state === "complete") await chrome.downloads.removeFile(id).catch(() => {}); await chrome.downloads.erase({ id }).catch(() => {}); };
-  chrome.downloads.onCreated.addListener(item => { during(async () => { const name = item.filename.split(/[\\/]/).pop(); item.totalBytes = Math.max(item.totalBytes, (await sizes.read()).get(item.url) || -1); item.finalUrl = item.url; item.url = (await began.read()).get(item.url) || item.url; if (await wants(item, name) && await hand(item, name)) await drop(item.id); }).catch(e => console.warn(e)); });
+  chrome.downloads.onCreated.addListener(item => { during(async () => { const name = item.filename.split(/[\\/]/).pop(); await settle(item.url); item.totalBytes = Math.max(item.totalBytes, (await sizes.read()).get(item.url) || -1); item.finalUrl = item.url; item.url = (await began.read()).get(item.url) || item.url; if (await wants(item, name) && await hand(item, name)) await drop(item.id); }).catch(e => console.warn(e)); });
 } else chrome.downloads.onDeterminingFilename.addListener((item, suggest) => {
   during(async () => {
     try {

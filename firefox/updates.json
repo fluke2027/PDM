@@ -1,7 +1,14 @@
 {
   "addons": {
     "{8b1a5487-f4cf-4757-967a-3b872c64b9d9}": {
-      "updates": []
+      "updates": [
+        {
+          "version": "1.5.1",
+          "update_link": "https://github.com/fluke2027/PDM/releases/download/v1.5.1/PDM-Firefox-1.5.1.xpi",
+          "update_hash": "sha256:3b9caf37e11865c0937e85d682490cd585a6dcc3f16580b98392953694cfe346",
+          "browser_specific_settings": { "gecko": { "strict_min_version": "142.0" } }
+        }
+      ]
     }
   }
 }

@@ -8,4 +8,5 @@ Firefox only keeps extensions that Mozilla has signed. PDM carries the signed fi
 
 1. Run `pack.ps1`, test the result with `tests/firefox-test.ps1`, and upload it at https://addons.mozilla.org/developers/ as a new version ("On your own").
 2. Save the signed file as `firefox/pdm.xpi`, and build PDM.
-3. Attach the signed file to the release, and add its version, address and SHA-256 to `updates.json`. Firefox looks there for updates.
+3. Test the signed file: `tests/firefox-test.ps1 -Browser <path to firefox.exe> -Signed firefox/pdm.xpi` adds it the way a user does.
+4. Attach it to the release as `PDM-Firefox-<version>.xpi`, and add its version, address and SHA-256 to `updates.json`. Firefox looks there for updates.
