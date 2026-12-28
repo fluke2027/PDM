@@ -1,5 +1,5 @@
 //! Segmented downloads, the queue, the scheduler, and the saved list.
-use crate::{config::{own_downloads, After, Settings}, http::{self, Error, Request, Stop}, bt, net::{self, Body}, swarm::{self, Swarm}, sys::*, xml::Node, portable::follow};
+use crate::{config::{own_downloads, After, Settings}, http::{self, Error, Request, Stop}, bt, net::{self, Body}, swarm::{self, Swarm}, sys::*, xml::Node, portable::follow, tube};
 use std::{collections::{HashMap, HashSet}, fs, io, os::windows::fs::{FileExt, OpenOptionsExt}, path::{Path, PathBuf}, sync::{atomic::{AtomicBool, AtomicI64, AtomicU32, Ordering::*}, Arc, Condvar, Mutex, MutexGuard}, thread, time::{Duration, Instant}};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, PartialOrd, Ord)]
@@ -37,7 +37,7 @@ impl Default for Data {
 impl Data {
     pub fn path(&self) -> PathBuf { self.folder.join(&self.file) }
     pub fn done(&self) -> i64 { if self.status == Status::Complete { self.size.max(0) } else { self.segments.iter().map(|s| s.pos - s.start).sum() } }
-    pub fn fraction(&self) -> f64 { if self.status == Status::Complete { 1.0 } else if !self.kind.is_empty() { if self.parts.1 > 0 { self.parts.0 as f64 / self.parts.1 as f64 } else { 0.0 } } else if self.size > 0 { self.done() as f64 / self.size as f64 } else { 0.0 } }
+    pub fn fraction(&self) -> f64 { if self.status == Status::Complete { 1.0 } else if self.kind == tube::KIND && self.size > 0 && self.done() > 0 { (self.done() as f64 / self.size as f64).min(1.0) } else if !self.kind.is_empty() { if self.parts.1 > 0 { self.parts.0 as f64 / self.parts.1 as f64 } else { 0.0 } } else if self.size > 0 { self.done() as f64 / self.size as f64 } else { 0.0 } }
     pub fn queued(&self) -> bool { !self.queue.is_empty() }
     pub fn seconds_left(&self) -> Option<i64> { if !self.kind.is_empty() && self.status.active() && self.speed > 1.0 && self.parts.0 > 0 { return Some((self.done() as f64 / self.fraction() * (1.0 - self.fraction()) / self.speed) as i64); } if !self.status.active() || self.size <= 0 || self.speed < 1.0 { return None; } let s = (self.size - self.done()) as f64 / self.speed; if s > 8_640_000.0 { None } else { Some(s.max(0.0) as i64) } }
 }
@@ -70,7 +70,7 @@ type Hook = Box<dyn Fn(Event) + Send + Sync>;
 /// Counts what was downloaded in the current period, for the data cap.
 #[derive(Default)] struct Cap { on: bool, bytes: i64, period: i64, start: i64, used: i64 }
 pub struct Engine {
-    pub home: PathBuf, /** The folder a portable copy is in. */ place: Option<PathBuf>, items: Mutex<Vec<Arc<Item>>>, cfg: Mutex<Settings>, limiter: Limiter, pub(crate) uploads: Limiter, pub routers: Mutex<Vec<String>>, pub min_split: AtomicI64, running: Mutex<HashMap<String, bool>>, cap: Mutex<Cap>, dirty: AtomicBool, quit: AtomicBool, saving: Mutex<Instant>, wake: (Mutex<bool>, Condvar), ended: Mutex<Option<Hook>>, ticker: Mutex<Option<thread::JoinHandle<()>>>,
+    pub home: PathBuf, /** The folder a portable copy is in. */ place: Option<PathBuf>, items: Mutex<Vec<Arc<Item>>>, cfg: Mutex<Settings>, limiter: Limiter, pub(crate) uploads: Limiter, pub routers: Mutex<Vec<String>>, pub min_split: AtomicI64, /** For tests: lets a YouTube video come from this PC. */ pub tube_near: AtomicBool, running: Mutex<HashMap<String, bool>>, cap: Mutex<Cap>, dirty: AtomicBool, quit: AtomicBool, saving: Mutex<Instant>, wake: (Mutex<bool>, Condvar), ended: Mutex<Option<Hook>>, ticker: Mutex<Option<thread::JoinHandle<()>>>,
 }
 
 impl Engine {
@@ -78,7 +78,7 @@ impl Engine {
     /// `place` is the folder a portable copy is in; paths follow it when it is moved.
     pub fn open_at(home: &Path, place: Option<&Path>) -> io::Result<Arc<Engine>> {
         fs::create_dir_all(home)?;
-        let e = Arc::new(Engine { home: home.into(), place: place.map(|p| p.into()), items: Mutex::default(), cfg: Mutex::default(), limiter: Limiter::new(0), uploads: Limiter::new(0), routers: Mutex::new(swarm::routers()), min_split: AtomicI64::new(512 * 1024), running: Mutex::default(), cap: Mutex::default(), dirty: AtomicBool::new(false),
+        let e = Arc::new(Engine { home: home.into(), place: place.map(|p| p.into()), items: Mutex::default(), cfg: Mutex::default(), limiter: Limiter::new(0), uploads: Limiter::new(0), routers: Mutex::new(swarm::routers()), min_split: AtomicI64::new(512 * 1024), tube_near: AtomicBool::new(false), running: Mutex::default(), cap: Mutex::default(), dirty: AtomicBool::new(false),
             quit: AtomicBool::new(false), saving: Mutex::new(Instant::now()), wake: Default::default(), ended: Mutex::default(), ticker: Mutex::default() });
         e.load(); e.resume_seeding(); let t = e.clone(); *e.ticker.lock().unwrap() = Some(thread::Builder::new().name("ticker".into()).stack_size(256 << 10).spawn(move || t.tick_loop())?); Ok(e)
     }
@@ -103,7 +103,8 @@ impl Engine {
 
     pub fn add(&self, mut d: Data) -> Result<Arc<Item>, String> {
         if d.kind == "torrent" { let m = bt::Magnet::parse(&d.url)?; if self.items().iter().any(|i| { let x = i.get(); x.kind == "torrent" && bt::Magnet::parse(&x.url).is_ok_and(|x| x.hash == m.hash) }) { return Err("This torrent is already in the list.".into()); } if d.file.is_empty() { d.file = if m.name.is_empty() { bt::hex(&m.hash) } else { m.name }; } else { d.name_fixed = true; } } else if !http::is_url(&d.url) { return Err("Only http, https and ftp addresses are supported.".into()); } if d.user.is_empty() { if let Some((u, n, p)) = http::split_login(&d.url) { d.url = u; d.user = n; d.password = p; } } let c = self.cfg();
-        if d.kind == "torrent" { d.file = http::clean_name(&d.file); } else if d.file.is_empty() { d.file = http::name_from("", &d.url, &d.url, ""); } else { d.file = http::clean_name(&d.file); d.name_fixed = true; }
+        if let Some(id) = tube::id(&d.url).filter(|_| d.kind.is_empty() || d.kind == tube::KIND) { if d.file.is_empty() || d.kind.is_empty() { d.file = format!("YouTube video {id}.mp4"); d.name_fixed = false; d.kind = tube::KIND.into(); } else { d.name_fixed = true; } d.url = tube::address(&id); d.size = -1; d.cookies.clear(); d.referer.clear(); if d.video.is_empty() && d.audio.is_empty() { if c.tube_quality == tube::SOUND { d.audio = tube::BEST.into(); } else { d.video = c.tube_quality.clone(); } } } else if d.kind == tube::KIND { return Err("That isn't the address of a YouTube video.".into()); }
+        if d.kind == "torrent" || d.kind == tube::KIND { d.file = http::clean_name(&d.file); } else if d.file.is_empty() { d.file = http::name_from("", &d.url, &d.url, ""); } else { d.file = http::clean_name(&d.file); d.name_fixed = true; }
         if d.category.is_empty() { d.category = if d.kind == "torrent" { c.category_of_torrent(&d.file) } else { c.category_of(&d.file) }; } if d.folder.as_os_str().is_empty() { d.folder = c.folder_for(&d.category); }
         let i = Arc::new(Item { id: random_id(), limiter: Limiter::new(d.limit), data: Mutex::new(d), run: Mutex::default(), swarm: Mutex::default(), plan: Mutex::default() }); self.items.lock().unwrap().push(i.clone()); self.touch(); Ok(i)
     }
@@ -201,7 +202,7 @@ impl Engine {
         {
             let mut c = self.cfg.lock().unwrap(); if let Some(x) = self.read("settings.xml") { c.load(&x); if x.child("TrayTold").is_none() { c.tray_told = true; } }   // older versions said it every time
             if let Some(now) = &self.place {
-                let was = PathBuf::from(&c.place); if !c.place.is_empty() && was != *now { let c = &mut *c; for p in [&mut c.base_folder, &mut c.ffmpeg, &mut c.scanner].into_iter().chain(c.categories.iter_mut().map(|x| &mut x.folder)).filter(|p| !p.is_empty()) { *p = follow(Path::new(p), &was, now).display().to_string(); } }
+                let was = PathBuf::from(&c.place); if !c.place.is_empty() && was != *now { let c = &mut *c; for p in [&mut c.base_folder, &mut c.ffmpeg, &mut c.ytdlp, &mut c.scanner].into_iter().chain(c.categories.iter_mut().map(|x| &mut x.folder)).filter(|p| !p.is_empty()) { *p = follow(Path::new(p), &was, now).display().to_string(); } }
                 if !c.place.is_empty() { moved = Some((was, now.clone(), PathBuf::from(&c.downloads), PathBuf::from(own_downloads()))); }
             }
             if c.add_torrents() { sort = Some(c.category_of_torrent("")); } c.settle(); self.apply(&c);
@@ -243,7 +244,7 @@ impl Transfer {
 
 
     fn execute(self: &Arc<Self>) -> Result<(), Error> {
-        let cfg = self.eng.cfg(); let mut d = self.item.get().clone(); fs::create_dir_all(&d.folder)?; if d.kind == "torrent" { return self.torrent(d, &cfg); } if !d.kind.is_empty() { return self.stream(d, &cfg); } let part = self.item.part(&d); let mut first = None;
+        let cfg = self.eng.cfg(); let mut d = self.item.get().clone(); fs::create_dir_all(&d.folder)?; if d.kind == "torrent" { return self.torrent(d, &cfg); } if d.kind == tube::KIND { return self.tube(d, &cfg); } if !d.kind.is_empty() { return self.stream(d, &cfg); } let part = self.item.part(&d); let mut first = None;
         let resume = d.resumable && d.size > 0 && !d.segments.is_empty() && fs::metadata(&part).is_ok_and(|m| m.len() == d.size as u64);
         if !resume {
             let _ = fs::remove_file(&part); self.item.get().segments.clear(); let r = request(&d, &cfg, &d.url); let mut fails = 0;

@@ -91,11 +91,24 @@ chrome.webRequest.onHeadersReceived.addListener(d => {
   }).catch(e => console.warn(e));
 }, { urls: ["http://*/*", "https://*/*"], types: ["xmlhttprequest", "media", "other", "object"] }, ["responseHeaders"]);
 chrome.tabs.onRemoved.addListener(id => chrome.storage.session.remove("v" + id));
-async function videosIn(tab) {
+// YouTube hands out its videos in a way of its own, so PDM only gets the page's address and finds the rest out itself. No cookies are sent.
+function youtubeId(u) {
+  let x; try { x = new URL(u); } catch { return ""; } const [a, b] = x.pathname.split("/").filter(Boolean);
+  const id = under(x.hostname, ["youtu.be"]) ? a : !under(x.hostname, ["youtube.com", "youtube-nocookie.com"]) ? "" : a === "watch" ? x.searchParams.get("v") : ["shorts", "embed", "live", "v"].includes(a) ? b : "";
+  return /^[\w-]{11}$/.test(id || "") && !["videoseries", "live_stream"].includes(id) ? id : "";
+}
+const tubeTitle = t => (t || "").replace(/^\(\d+\+?\) /, "").replace(/ - YouTube$/, "").trim();
+async function grabTube(tab, page) {
+  const id = youtubeId(page); if (!id || tab.incognito) return false;
+  return send("video", { url: "https://www.youtube.com/watch?v=" + id, kind: "youtube", filename: "", size: -1, referrer: "" }, []);
+}
+async function videosIn(tab, page) {
+  if (youtubeId(page)) return [{ i: "youtube", label: "YouTube video, choose quality", name: tubeTitle(page.includes("/embed/") ? "" : (await chrome.tabs.get(tab)).title) }];
   const all = (await chrome.storage.session.get("v" + tab))["v" + tab] || [];
   return all.map((v, i) => ({ i, label: v.kind === "file" ? `Video ${(v.type.split("/")[1] || "").toUpperCase()}, ${(v.size / 1048576).toFixed(1)} MB` : "Video, choose quality", name: decodeURIComponent((v.url.split("?")[0].split("/").pop() || "").replace(/%(?![0-9a-f]{2})/gi, "%25")) }));
 }
-async function grab(tab, i) {
+async function grab(tab, i, page) {
+  if (i === "youtube") return grabTube(tab, page);
   const v = ((await chrome.storage.session.get("v" + tab.id))["v" + tab.id] || [])[i]; if (!v || tab.incognito) return false;
   const title = (tab.title || "video").slice(0, 120), ext = v.type.includes("webm") ? ".webm" : v.type.includes("matroska") ? ".mkv" : ".mp4";
   return send("video", { url: v.url, kind: v.kind, filename: title + (v.kind === "file" ? ext : ""), size: v.size || -1, referrer: isWeb(v.page) ? v.page : tab.url }, [v.url, tab.url]);
@@ -132,10 +145,10 @@ chrome.contextMenus.onClicked.addListener((info, tab) => during(async () => {
 chrome.runtime.onMessage.addListener((m, from, reply) => {
   const work = {
     skip: async () => { skipUntil = Date.now() + 4000; },
-    videos: async () => { const r = await savedRules(), tab = from.tab, { skip = [], on = true } = await chrome.storage.local.get(["skip", "on"]); return on && r.video !== false && tab && !tab.incognito && !under(siteOf(tab.url), [...skip, ...words(r.skip)]) ? videosIn(tab.id) : []; },
-    grab: async () => grab(from.tab, m.i),
-    popup: async () => ({ videos: await videosIn(m.tab), rules: await rules() }),
-    popupGrab: async () => grab(await chrome.tabs.get(m.tab), m.i),
+    videos: async () => { const r = await savedRules(), tab = from.tab, { skip = [], on = true } = await chrome.storage.local.get(["skip", "on"]); return on && r.video !== false && tab && !tab.incognito && !under(siteOf(tab.url), [...skip, ...words(r.skip)]) ? videosIn(tab.id, m.page) : []; },
+    grab: async () => grab(from.tab, m.i, m.page),
+    popup: async () => ({ videos: await videosIn(m.tab, ((await chrome.tabs.get(m.tab).catch(() => null)) || {}).url), rules: await rules() }),
+    popupGrab: async () => { const t = await chrome.tabs.get(m.tab); return grab(t, m.i, t.url); },
     popupLinks: async () => allLinks(await chrome.tabs.get(m.tab), false),
   }[m.type]; if (!work) return;
   // Only PDM's own popup may ask about other tabs, never a web page's frame.

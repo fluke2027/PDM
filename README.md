@@ -2,7 +2,7 @@
 
 Fast downloads, videos and torrents for Windows, in one small program with a classic or a modern look and a choice of themes.
 
-**[Download PDM-Setup.exe](../../releases/latest)** (Windows 10 or 11, 64-bit, under 2 MB, no administrator rights needed)
+**[Download PDM-Setup.exe](../../releases/latest)** (Windows 10 or 11, 64-bit, about 2 MB, no administrator rights needed)
 
 ![The modern look](docs/modern.png)
 
@@ -14,6 +14,7 @@ Fast downloads, videos and torrents for Windows, in one small program with a cla
 - Up to 32 connections per file. Idle connections take over work from slow ones.
 - HTTP, HTTPS and FTP, with pause and resume, even after a restart, crash or lost connection.
 - Streaming video (HLS and DASH) with a choice of quality. [FFmpeg](https://ffmpeg.org) is used to join sound and picture.
+- YouTube videos, with a choice of quality or only the sound. Paste the address or use the button on the video. PDM asks [yt-dlp](https://github.com/yt-dlp/yt-dlp) where the video is and downloads it with its own connections, limits and pausing.
 - Batch downloads (`episode*.mkv`), a site grabber, and import and export of lists, including `.ef2` files.
 
 **Torrents**
@@ -33,7 +34,7 @@ Fast downloads, videos and torrents for Windows, in one small program with a cla
 
 **Browser** (Chrome, Edge, Brave and other Chromium browsers)
 - Takes over downloads, including ones that need a login. Hold Alt while clicking to leave one to the browser.
-- A download button on videos, and "Download all links" in the right-click menu.
+- A download button on videos, YouTube included, and "Download all links" in the right-click menu.
 - Choose in Options which file types, sizes and sites it applies to.
 
 **Also**
@@ -56,9 +57,11 @@ The setup isn't signed with a paid certificate, so Windows may say it doesn't kn
 
 For unattended installs: `PDM-Setup.exe /S [/D=folder] [/STARTUP=tray|taskbar|window]`.
 
+**For YouTube:** PDM needs yt-dlp, and Deno or Node.js for yt-dlp to work with. The first time you add a YouTube video, PDM offers to get what is missing from GitHub (about 70 MB). It checks each file against the SHA-256 GitHub lists for it, and keeps its copy of yt-dlp up to date. If you already have yt-dlp, PDM uses yours; its location can be set in Options, More. Joining sound and picture also needs FFmpeg. When YouTube changes something, downloads can fail until yt-dlp catches up, usually within days. Only download what you have permission for: YouTube's terms don't allow it otherwise.
+
 ## Privacy and security
 
-PDM has no accounts, ads or tracking. It contacts the servers your downloads come from, and once a day GitHub, to look for a new version. You can turn that off in Options, More.
+PDM has no accounts, ads or tracking. It contacts the servers your downloads come from, and once a day GitHub, to look for a new version. You can turn that off in Options, More. If PDM got yt-dlp for you, it also looks there for a newer one when you download from YouTube: every three days, or when a video can't be read.
 
 - Updates are signed with a key that is kept offline. PDM refuses anything that isn't signed with it, doesn't match, or is older than what you have.
 - The browser starts `PDM.exe` as a native messaging host, which passes downloads to the running program over a pipe that only your Windows account can open. No network port is used. The site's cookies come along; they are encrypted on disk and deleted when the download completes.
@@ -68,6 +71,7 @@ PDM has no accounts, ads or tracking. It contacts the servers your downloads com
 - Logins only go to the exact server they were given for, or its https version. Cookies go to their own site, and other sites don't see the address of the page you came from.
 - Certificates are always checked, and TLS 1.2 is the oldest version accepted.
 - Torrent trackers and video playlists from the internet can't send PDM to your PC or local network.
+- yt-dlp only gets the address of a YouTube video, never your cookies or sign-in, and its own settings files are ignored. It ends together with the task it was started for.
 - FFmpeg may only read the pieces PDM gives it, as sound or picture. Keep FFmpeg itself up to date too.
 - Windows' own files are only loaded from the Windows folder, never from the folder PDM or a download is in.
 
@@ -75,7 +79,8 @@ Found a security problem? Please report it privately through the repository's Se
 
 ## What it doesn't do
 
-- Copy-protected video (Netflix and similar), live streams, and YouTube.
+- Copy-protected video (Netflix and similar) and live streams.
+- YouTube playlists, and videos that need a sign-in: private, for members or age-restricted.
 - Firefox.
 - FTP over TLS, and SOCKS proxies.
 - Torrents that exist only in the newer v2 format, encrypted torrent connections, µTP, and opening a port on your router. Sharing works best if you allow incoming connections in Options, Torrents.
@@ -97,6 +102,7 @@ Found a security problem? Please report it privately through the repository's Se
 | `src/engine.rs` | Downloads, queues, schedules, limits, saving |
 | `src/http.rs`, `src/ftp.rs`, `src/net.rs` | Connections |
 | `src/media.rs`, `src/stream.rs` | Streaming video |
+| `src/tube.rs` | YouTube, through yt-dlp |
 | `src/bt.rs`, `src/swarm.rs`, `src/torrent.rs` | Torrents: files and links, the protocol, and running them as downloads. Written from the public BitTorrent specifications. |
 | `src/grab.rs` | Link lists, site grabber, batches, import and export |
 | `src/browser.rs`, `extension/` | The link to browsers |

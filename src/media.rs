@@ -5,9 +5,9 @@ use std::{ffi::c_void, ptr::{null, null_mut}};
 #[derive(Clone, Debug, PartialEq)] pub struct Part { pub url: String, pub range: Option<(i64, i64)>, pub key: Option<(String, [u8; 16])> }
 /// One choice in the quality list. For HLS these are playlist addresses, for DASH track names.
 #[derive(Clone, Debug, PartialEq)] pub struct Quality { pub label: String, pub video: String, pub audio: String, pub rate: i64, pub height: i64 }
-const PROTECTED: &str = "This video is copy-protected, so PDM can't download it."; const LIVE: &str = "This is a live stream. PDM can only download finished videos.";
+pub const PROTECTED: &str = "This video is copy-protected, so PDM can't download it."; pub const LIVE: &str = "This is a live stream. PDM can only download finished videos.";
 
-pub fn kind_of(url: &str, ctype: &str) -> &'static str { let t = ctype.to_ascii_lowercase(); let p = Url::parse(url).map_or(String::new(), |u| u.path.split('?').next().unwrap_or("").to_ascii_lowercase()); if t.contains("mpegurl") || p.ends_with(".m3u8") { "hls" } else if t.contains("dash+xml") || p.ends_with(".mpd") { "dash" } else { "" } }
+pub fn kind_of(url: &str, ctype: &str) -> &'static str { if crate::tube::id(url).is_some() { return crate::tube::KIND; } let t = ctype.to_ascii_lowercase(); let p = Url::parse(url).map_or(String::new(), |u| u.path.split('?').next().unwrap_or("").to_ascii_lowercase()); if t.contains("mpegurl") || p.ends_with(".m3u8") { "hls" } else if t.contains("dash+xml") || p.ends_with(".mpd") { "dash" } else { "" } }
 fn join(base: &str, u: &str) -> Result<String, String> { Url::parse(base).and_then(|b| b.join(u)).filter(|u| !u.ftp).map(|u| u.text()).ok_or_else(|| "The video's playlist has an address PDM can't read.".into()) }
 fn attrs(s: &str) -> Vec<(String, String)> { let (mut v, mut q, mut cur) = (vec![], false, String::new()); for c in s.chars().chain([',']) { if c == '"' { q = !q; } else if c == ',' && !q { if let Some((k, x)) = cur.split_once('=') { v.push((k.trim().to_string(), x.to_string())); } cur.clear(); } else { cur.push(c); } } v }
 fn get<'a>(v: &'a [(String, String)], k: &str) -> &'a str { v.iter().find(|x| x.0 == k).map_or("", |x| &x.1) }
@@ -76,7 +76,9 @@ pub fn decrypt(data: &[u8], key: &[u8], iv: &[u8; 16]) -> Option<Vec<u8>> {
 }
 
 /// Finds FFmpeg: the path from Options, next to PDM, or on the PATH.
-pub fn ffmpeg(set: &str) -> Option<std::path::PathBuf> {
-    let ok = |p: std::path::PathBuf| if p.is_file() { Some(p) } else { None }; if !set.trim().is_empty() { let p = std::path::PathBuf::from(set.trim()); return ok(p.clone()).or_else(|| ok(p.join("ffmpeg.exe"))); }
-    std::env::current_exe().ok().and_then(|e| ok(e.with_file_name("ffmpeg.exe"))).or_else(|| std::env::split_paths(&std::env::var_os("PATH")?).filter(|d| d.is_absolute()).find_map(|d| ok(d.join("ffmpeg.exe")))).or_else(|| ok(std::path::PathBuf::from(std::env::var_os("USERPROFILE")?).join(r"scoop\shims\ffmpeg.exe")))
+pub fn ffmpeg(set: &str) -> Option<std::path::PathBuf> { program(set, "ffmpeg.exe") }
+/// Finds a program PDM works with: the file or folder that was set, or else next to PDM, on the PATH, or among Scoop's.
+pub fn program(set: &str, name: &str) -> Option<std::path::PathBuf> {
+    let ok = |p: std::path::PathBuf| if p.is_file() { Some(p) } else { None }; if !set.trim().is_empty() { let p = std::path::PathBuf::from(set.trim()); return ok(p.clone()).or_else(|| ok(p.join(name))); }
+    std::env::current_exe().ok().and_then(|e| ok(e.with_file_name(name))).or_else(|| std::env::split_paths(&std::env::var_os("PATH")?).filter(|d| d.is_absolute()).find_map(|d| ok(d.join(name)))).or_else(|| ok(std::path::PathBuf::from(std::env::var_os("USERPROFILE")?).join(r"scoop\shims").join(name)))
 }

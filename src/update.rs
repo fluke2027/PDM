@@ -22,7 +22,7 @@ pub fn read(note: &str, from: &str, key: &[u8; 64]) -> Option<News> {
     let get = |k: &str| text.lines().find_map(|l| l.strip_prefix(k)?.strip_prefix(' ')); let version = get("version")?.to_string(); numbers(&version)?; let file = get("file")?.to_string(); if file != http::clean_name(&file) || !file.ends_with(".exe") || !file.contains("Setup") { return None; }
     let h = get("sha256")?; if h.len() != 64 || !h.is_ascii() { return None; } let mut sha = [0; 32]; for (i, b) in sha.iter_mut().enumerate() { *b = u8::from_str_radix(&h[2 * i..2 * i + 2], 16).ok()?; } let size = get("size")?.parse().ok().filter(|n| (1..=LARGEST).contains(n))?; Some(News { version, file, size, sha, from: from.into() })
 }
-fn fetch(url: &str, c: &Settings, most: usize, stop: &Arc<Stop>, mut seen: impl FnMut(usize)) -> Result<Vec<u8>, String> {
+pub(crate) fn fetch(url: &str, c: &Settings, most: usize, stop: &Arc<Stop>, mut seen: impl FnMut(usize)) -> Result<Vec<u8>, String> {
     let r = Request { url: url.into(), agent: format!("PDM/{VERSION}"), proxy: c.proxy_settings(), ..Default::default() }; let mut x = http::get(&r, stop).map_err(|e| e.explain())?; let mut v = vec![]; loop { let b = x.read().map_err(|e| e.explain())?; if b.is_empty() { return Ok(v); } v.extend(b); if v.len() > most { return Err("The update is larger than it should be.".into()); } seen(v.len()); }
 }
 /// Looks for a newer version. `Ok(None)` means this is the latest.

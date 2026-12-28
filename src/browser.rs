@@ -1,6 +1,6 @@
 //! Browser capture. The extension talks to PDM.exe over native messaging (stdin/stdout), and that short-lived process passes
 //! the download to the running app through a pipe only this Windows user can open. No network port is involved.
-use crate::{engine::Data, http, sys::*, xml::Node};
+use crate::{engine::Data, http, tube, sys::*, xml::Node};
 use std::{ffi::c_void, fs, io::{self, Read, Write}, os::windows::io::FromRawHandle, path::{Path, PathBuf}, ptr::{null, null_mut}, time::{Duration, Instant}};
 use windows_sys::Win32::{Foundation::*, Security::{Authorization::*, *}, Storage::FileSystem::*, System::{Pipes::*, Registry::*, Threading::*}, UI::WindowsAndMessaging::AllowSetForegroundWindow};
 
@@ -74,7 +74,7 @@ pub fn parse(xml: &str) -> Option<Offer> {
     if http::is_web(r) { d.referer = r.into(); } d.agent = x.attr("ua").chars().filter(|c| (' '..='~').contains(c)).take(500).collect(); if !x.attr("name").is_empty() { d.file = http::safe_name(x.attr("name")); }
     d.cookies = x.kids.iter().filter(|k| k.name == "c").map(|k| k.text.replace(['\r', '\n'], "") + "\n").collect();
     match x.name.as_str() {
-        "capture" if crate::bt::is_magnet(&d.url) => Some(Offer::Torrent(d.url)), "capture" if http::is_web(&d.url) => Some(Offer::File(d)), "video" if http::is_web(&d.url) => { d.kind = match x.attr("kind") { "hls" => "hls", "dash" => "dash", _ => "" }.into(); Some(if d.kind.is_empty() { Offer::File(d) } else { Offer::Video(d) }) }
+        "capture" if crate::bt::is_magnet(&d.url) => Some(Offer::Torrent(d.url)), "capture" if http::is_web(&d.url) => Some(Offer::File(d)), "video" if http::is_web(&d.url) => { d.kind = match x.attr("kind") { "hls" => "hls", "dash" => "dash", tube::KIND if tube::id(&d.url).is_some() => tube::KIND, _ => "" }.into(); Some(if d.kind.is_empty() { Offer::File(d) } else { Offer::Video(d) }) }
         "links" => { d.url.clear(); d.size = -1; d.file.clear(); let v: Vec<_> = x.kids.iter().filter(|k| k.name == "l" && http::is_url(k.attr("url"))).take(20_000).map(|k| crate::grab::Link::new(k.attr("url"), k.attr("text"), r)).collect(); if v.is_empty() { None } else { Some(Offer::Links(v, d)) } } _ => None,
     }
 }
@@ -84,6 +84,7 @@ pub fn parse(xml: &str) -> Option<Offer> {
 impl Json {
     pub fn parse(s: &str) -> Option<Json> { let b = s.as_bytes(); let mut i = 0; let v = Self::value(b, &mut i, 0)?; ws(b, &mut i); if i == b.len() { Some(v) } else { None } }
     pub fn get(&self, k: &str) -> &Json { if let Json::Obj(o) = self { o.iter().find(|x| x.0 == k).map_or(&Json::Null, |x| &x.1) } else { &Json::Null } }
+    pub fn num(&self) -> Option<f64> { if let Json::Num(n) = self { Some(*n) } else { None } }
     pub fn str(&self) -> &str { if let Json::Str(s) = self { s } else { "" } }
     fn value(b: &[u8], i: &mut usize, depth: usize) -> Option<Json> {
         if depth > 20 { return None; } ws(b, i);
