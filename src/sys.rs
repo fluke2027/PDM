@@ -77,3 +77,11 @@ pub fn write_safely(p: &Path, data: &[u8]) -> io::Result<()> {
     use std::io::Write; let tmp = p.with_extension("xml.tmp"); { let mut f = fs::File::create(&tmp)?; f.write_all(data)?; f.sync_all()?; }
     unsafe { if p.exists() && ReplaceFileW(wpath(p).as_ptr(), wpath(&tmp).as_ptr(), wpath(&p.with_extension("xml.bak")).as_ptr(), 0, null(), null()) != 0 { return Ok(()); } } fs::rename(&tmp, p)
 }
+/// Unpacks what ffmpeg/pack.ps1 packed, with the compression that is part of Windows. Its library is loaded from the Windows folder by name, not at start, so nobody can plant another next to PDM.
+pub fn unpack(d: &[u8]) -> Option<Vec<u8>> {
+    use windows_sys::Win32::System::LibraryLoader::*; type New = unsafe extern "system" fn(u32, *const c_void, *mut *mut c_void) -> i32; type Run = unsafe extern "system" fn(*mut c_void, *const u8, usize, *mut u8, usize, *mut usize) -> i32; type End = unsafe extern "system" fn(*mut c_void) -> i32;
+    unsafe {
+        let m = LoadLibraryExW(w("cabinet.dll").as_ptr(), null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32); if m.is_null() { return None; } let f = |n: &[u8]| GetProcAddress(m, n.as_ptr()); let (new, run, end): (New, Run, End) = (std::mem::transmute(f(b"CreateDecompressor\0")?), std::mem::transmute(f(b"Decompress\0")?), std::mem::transmute(f(b"CloseDecompressor\0")?));
+        let mut h = null_mut(); if new(5, null(), &mut h) == 0 { return None; } let mut n = 0; run(h, d.as_ptr(), d.len(), null_mut(), 0, &mut n); let mut o = vec![]; let ok = (1..=64 << 20).contains(&n) && { o.resize(n, 0); run(h, d.as_ptr(), d.len(), o.as_mut_ptr(), n, &mut n) != 0 }; end(h); o.truncate(n); ok.then_some(o)
+    }
+}

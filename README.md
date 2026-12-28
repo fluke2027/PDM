@@ -2,7 +2,7 @@
 
 Fast downloads, videos and torrents for Windows, in one small program with a classic or a modern look and a choice of themes.
 
-**[Download PDM-Setup.exe](../../releases/latest)** (Windows 10 or 11, 64-bit, about 2 MB, no administrator rights needed)
+**[Download PDM-Setup.exe](../../releases/latest)** (Windows 10 or 11, 64-bit, about 4 MB, no administrator rights needed)
 
 ![The modern look](docs/modern.png)
 
@@ -13,7 +13,7 @@ Fast downloads, videos and torrents for Windows, in one small program with a cla
 **Downloading**
 - Up to 32 connections per file. Idle connections take over work from slow ones.
 - HTTP, HTTPS and FTP, with pause and resume, even after a restart, crash or lost connection.
-- Streaming video (HLS and DASH) with a choice of quality. [FFmpeg](https://ffmpeg.org) is used to join sound and picture.
+- Streaming video (HLS and DASH) with a choice of quality. Sound and picture are joined by [FFmpeg](https://ffmpeg.org), which comes with PDM.
 - YouTube videos, with a choice of quality or only the sound. Paste the address or use the button on the video. PDM asks [yt-dlp](https://github.com/yt-dlp/yt-dlp) where the video is and downloads it with its own connections, limits and pausing.
 - Batch downloads (`episode*.mkv`), a site grabber, and import and export of lists, including `.ef2` files.
 
@@ -55,9 +55,9 @@ The setup isn't signed with a paid certificate, so Windows may say it doesn't kn
 
 **Portable:** `PDM-Portable` on the release page runs without installing, from any folder or USB stick. It keeps its settings, list and torrents beside itself in `PDM-Data`, so move the two together. To update it, save the new version in the same folder. Saved passwords and logins only work on the Windows account that saved them; they stay stored while you use PDM elsewhere. Connecting a browser, starting with Windows and opening torrents by default are settings of the PC, so choose them again on each one.
 
-For unattended installs: `PDM-Setup.exe /S [/D=folder] [/STARTUP=tray|taskbar|window]`.
+For unattended installs: `PDM-Setup.exe /S [/D=folder] [/STARTUP=tray|taskbar|window] [/YOUTUBE]`. The last one gets yt-dlp and Deno too.
 
-**For YouTube:** PDM needs yt-dlp, and Deno or Node.js for yt-dlp to work with. The first time you add a YouTube video, PDM offers to get what is missing from GitHub (about 70 MB). It checks each file against the SHA-256 GitHub lists for it, and keeps its copy of yt-dlp up to date. If you already have yt-dlp, PDM uses yours; its location can be set in Options, More. Joining sound and picture also needs FFmpeg. When YouTube changes something, downloads can fail until yt-dlp catches up, usually within days. Only download what you have permission for: YouTube's terms don't allow it otherwise.
+**For YouTube:** PDM needs yt-dlp, and Deno or Node.js for yt-dlp to work with. Setup gets what is missing from GitHub (about 70 MB) unless you untick that. The portable version, and PDM without it, offer it with your first YouTube video. PDM checks each file against the SHA-256 GitHub lists for it, and keeps its copy of yt-dlp up to date. If you already have yt-dlp, PDM uses yours; its location can be set in Options, More. When YouTube changes something, downloads can fail until yt-dlp catches up, usually within days. Only download what you have permission for: YouTube's terms don't allow it otherwise.
 
 ## Privacy and security
 
@@ -72,7 +72,7 @@ PDM has no accounts, ads or tracking. It contacts the servers your downloads com
 - Certificates are always checked, and TLS 1.2 is the oldest version accepted.
 - Torrent trackers and video playlists from the internet can't send PDM to your PC or local network.
 - yt-dlp only gets the address of a YouTube video, never your cookies or sign-in, and its own settings files are ignored. It ends together with the task it was started for.
-- FFmpeg may only read the pieces PDM gives it, as sound or picture. Keep FFmpeg itself up to date too.
+- FFmpeg may only read the pieces PDM gives it, as sound or picture. PDM's own FFmpeg can only do that one job: it can't reach the network, and PDM checks that it is unchanged each time before using it.
 - Windows' own files are only loaded from the Windows folder, never from the folder PDM or a download is in.
 
 Found a security problem? Please report it privately through the repository's Security tab.
@@ -91,6 +91,7 @@ Found a security problem? Please report it privately through the repository's Se
 
 ## Build and test
 
+- `ffmpeg/build.sh` and then `ffmpeg/pack.ps1` make the small FFmpeg inside PDM (`assets/ffmpeg.lzms`) from FFmpeg's own source. This is only needed for a new FFmpeg version, and takes GCC (MinGW-w64) and make.
 - `build.cmd` makes everything a release needs in `dist`. It needs Rust 1.82 or later with the `x86_64-pc-windows-gnu` target. The only library used is `windows-sys`, Microsoft's bindings to Windows itself.
 - `run-tests.sh` (Git Bash) runs the engine against local servers that misbehave on purpose, and drives the real windows off-screen, saving screenshots to `target\shots`. Add `release` to test the optimised build.
 - `tests\setup-test.ps1` installs, updates and removes PDM in a temporary folder. `tests\update-test.ps1` lets it update itself from a local server. `tests\portable-test.ps1` runs the portable version from a drive whose letter changes.
@@ -111,4 +112,4 @@ Found a security problem? Please report it privately through the repository's Se
 
 ## Licence
 
-MIT
+MIT for PDM itself. It includes a build of [FFmpeg](https://ffmpeg.org) 9.1, a separate program under the [LGPL 2.1 or later](ffmpeg/LICENCE.txt). Its unchanged source code is in the branch [`ffmpeg-source`](../../tree/ffmpeg-source) and on ffmpeg.org.

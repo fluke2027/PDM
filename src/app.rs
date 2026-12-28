@@ -154,7 +154,7 @@ impl App {
             AGAIN => { let d = first.unwrap(); if dialogs::ask(h, "Download again", &format!("{}\n\nStart this download over from the beginning?{}", d.file, if d.status == Status::Complete { " The file you already have is kept." } else { "" }), Some("Start over"), None).is_some() { self.eng.restart(&v[0]); if show { self.window(&v[0], true); } } }
             UPDATE => { update::window(&self.eng, None); } FILES => tools::files(h, &self.eng, &v[0]),
             SEQ | ENDS => { let v: Vec<Arc<Item>> = v.into_iter().filter(|i| { let d = i.get(); d.kind == "torrent" && d.status != Status::Complete }).collect(); let to = !v.iter().all(|i| { let d = i.get(); if id == SEQ { d.seq } else { d.ends } }); for i in &v { let (s, e) = { let d = i.get(); (d.seq, d.ends) }; self.eng.torrent_order(i, if id == SEQ { to } else { s }, if id == ENDS { to } else { e }); } }
-            ABOUT => dialogs::say(h, "About PDM", concat!("PDM ", env!("CARGO_PKG_VERSION"), "\nFast downloads, videos and torrents for Windows.\nFree and open source, under the MIT licence.")), _ => {}
+            ABOUT => dialogs::say(h, "About PDM", concat!("PDM ", env!("CARGO_PKG_VERSION"), "\nFast downloads, videos and torrents for Windows.\nFree and open source, under the MIT licence.\n\nIncludes FFmpeg (ffmpeg.org) under LGPL 2.1 or later.")), _ => {}
         }
         if !self.quitting.get() { self.build_tree(); } self.pull();
     }
@@ -353,7 +353,7 @@ pub fn run() -> i32 {
     let _ = std::env::set_current_dir(windows_folder().join("System32"));   // not the folder of a file that was opened with PDM
     let home = home.as_path(); let id = browser::instance(home); if let Some(x) = a.first().filter(|x| x.starts_with("chrome-extension://")) { return if browser::ours(x) { browser::host(&id, home) } else { 1 }; }
     match a.first().map(|x| x.as_str()) { Some("--connect") => return browser::connect(home).is_err() as i32, Some("--disconnect") => { browser::disconnect(); return 0; } Some("--handle-torrents") => { scan::offer_for_torrents(); return 0; } _ => {} }
-    let first = a.first().map_or("", |x| x.as_str()); if install::is_setup() || matches!(first, "--uninstall" | "--uninstall-from") { set_theme("System"); if !init() { return 1; } return match first { "--uninstall" => install::uninstall(&a), "--uninstall-from" => install::remove(&a, home), _ => install::setup(&a, home) }; }
+    let first = a.first().map_or("", |x| x.as_str()); if first == "--get-for-youtube" { return install::get_for_youtube(home); } if install::is_setup() || matches!(first, "--uninstall" | "--uninstall-from") { set_theme("System"); if !init() { return 1; } return match first { "--uninstall" => install::uninstall(&a), "--uninstall-from" => install::remove(&a, home), _ => install::setup(&a, home) }; }
     let box_ = |t: &str| unsafe { MessageBoxW(null_mut(), w(t).as_ptr(), w("PDM").as_ptr(), MB_ICONINFORMATION); };
     let Some(_mutex) = browser::claim(&id) else { if browser::deliver(&id, &url, std::time::Duration::from_secs(5)) { return 0; } box_("Another copy of PDM is already running from a different folder. Exit it from its tray icon first."); return 1; };
     if !init() { box_("Windows could not start PDM's display."); return 1; } if let Some(Err(e)) = own.as_deref().map(portable::ready) { box_(&format!("This is the portable version of PDM, which keeps its settings in a folder beside itself. It can't save anything here:\n{}\n\nMove PDM to a folder you can change, or to a drive that isn't write-protected.\n\n{e}", home.display())); return 1; }

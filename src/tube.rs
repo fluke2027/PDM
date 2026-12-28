@@ -36,17 +36,21 @@ fn asset(c: &Settings, from: &str, (repo, name): (&str, &str), stop: &Arc<Stop>)
 }
 fn download(c: &Settings, a: &Asset, stop: &Arc<Stop>, mut seen: impl FnMut(usize)) -> Result<Vec<u8>, String> { let b = fetch(&a.url, c, a.size, stop, |n| seen(n * 100 / a.size))?; if b.len() != a.size || sha256(&b) != a.sha { return Err("The download arrived damaged, so it wasn't used. Try again.".into()); } Ok(b) }
 /// Puts a new program in place of the old one, which may be running.
-fn swap(new: &Path, to: &Path) -> std::io::Result<()> { let old = to.with_extension(format!("old-{}", &random_id()[..8])); if to.exists() { fs::rename(to, &old)?; } if let Err(e) = fs::rename(new, to) { let _ = fs::rename(&old, to); return Err(e); } let _ = fs::remove_file(old); Ok(()) }
-fn sweep(dir: &Path) { for e in fs::read_dir(dir).into_iter().flatten().flatten() { let n = e.file_name().to_string_lossy().into_owned(); if ["yt-dlp.old-", "deno.old-"].iter().any(|p| n.starts_with(p)) { let _ = fs::remove_file(e.path()); } } }
+pub(crate) fn swap(new: &Path, to: &Path) -> std::io::Result<()> { let old = to.with_extension(format!("old-{}", &random_id()[..8])); if to.exists() { fs::rename(to, &old)?; } if let Err(e) = fs::rename(new, to) { let _ = fs::rename(&old, to); return Err(e); } let _ = fs::remove_file(old); Ok(()) }
+fn sweep(dir: &Path) { for e in fs::read_dir(dir).into_iter().flatten().flatten() { let n = e.file_name().to_string_lossy().into_owned(); if ["yt-dlp.old-", "deno.old-", "ffmpeg.old-"].iter().any(|p| n.starts_with(p)) || (n.contains(".new-") || n.starts_with("new-")) && age(&e.path()) > DAY { let _ = fs::remove_dir_all(e.path()); let _ = fs::remove_file(e.path()); } } }
 static ONE: Mutex<()> = Mutex::new(());   // one change to the tools at a time
 /// Gets the latest yt-dlp unless PDM already has it. True if there is a new one.
 pub fn get_ytdlp(home: &Path, c: &Settings, from: &str, stop: &Arc<Stop>, seen: impl FnMut(usize)) -> Result<bool, String> {
     let _g = ONE.lock().unwrap_or_else(|e| e.into_inner()); let e = |x: std::io::Error| format!("PDM couldn't save yt-dlp.\n{x}"); let d = folder(home); fs::create_dir_all(&d).map_err(e)?; sweep(&d); let to = d.join(YTDLP.1); let a = asset(c, from, YTDLP, stop)?; let _ = fs::write(d.join("checked"), ""); if fs::read(&to).is_ok_and(|b| b.len() == a.size && sha256(&b) == a.sha) { return Ok(false); }
-    let b = download(c, &a, stop, seen)?; let new = d.join("yt-dlp.new"); fs::write(&new, b).and_then(|_| swap(&new, &to)).map_err(e)?; Ok(true)
+    let b = download(c, &a, stop, seen)?; let new = d.join(format!("yt-dlp.new-{}", &random_id()[..8])); fs::write(&new, b).and_then(|_| swap(&new, &to)).map_err(e)?; Ok(true)
 }
 pub fn get_deno(home: &Path, c: &Settings, from: &str, stop: &Arc<Stop>, seen: impl FnMut(usize)) -> Result<(), String> {
     let _g = ONE.lock().unwrap_or_else(|e| e.into_inner()); let e = |x: std::io::Error| format!("PDM couldn't save Deno.\n{x}"); let a = asset(c, from, DENO, stop)?; let b = download(c, &a, stop, seen)?; let d = folder(home); let t = d.join(format!("new-{}", &random_id()[..8])); fs::create_dir_all(&t).map_err(e)?;
     let r = (|| { fs::write(t.join("deno.zip"), b).map_err(e)?; let ok = Command::new(windows_folder().join("System32").join("tar.exe")).args(["-xf", "deno.zip", "deno.exe"]).current_dir(&t).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(0x0800_0000).status().map_err(e)?.success(); let p = t.join("deno.exe"); if !ok || !p.is_file() { return Err("Windows couldn't unpack Deno.".into()); } swap(&p, &d.join("deno.exe")).map_err(e) })(); let _ = fs::remove_dir_all(&t); r
+}
+/// Gets whatever is missing for YouTube; `again` gets the latest yt-dlp even if there is one. `seen` hears which program and how much of it, in percent.
+pub fn get_missing(home: &Path, c: &Settings, again: bool, stop: &Arc<Stop>, seen: impl Fn(&'static str, usize)) -> Result<(), String> {
+    if again || find(home, &c.ytdlp).is_none() { get_ytdlp(home, c, GITHUB, stop, |p| seen("yt-dlp", p))?; } if runtime(home).is_none() { seen("Deno", 0); get_deno(home, c, GITHUB, stop, |p| seen("Deno", p))?; } Ok(())
 }
 fn age(p: &Path) -> Duration { fs::metadata(p).and_then(|m| m.modified()).ok().and_then(|t| SystemTime::now().duration_since(t).ok()).unwrap_or(Duration::MAX) }
 const DAY: Duration = Duration::from_secs(86_400);

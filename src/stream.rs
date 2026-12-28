@@ -63,10 +63,10 @@ impl Transfer {
     fn join(&self, d: &Data, c: &Settings, dir: &Path, jobs: &[Vec<Job>], sound: bool) -> Result<(), Error> {
         let mut raw = vec![]; for (t, j) in jobs.iter().enumerate() { let p = dir.join(format!("track{t}")); let mut o = io::BufWriter::with_capacity(1 << 20, fs::File::create(&p)?); for (f, _) in j { if self.stop.stopped() { return Err(Error::Stopped); } io::copy(&mut fs::File::open(f)?, &mut o)?; } o.flush()?; raw.push(p); }
         let mut head = [0u8; 12]; { use io::Read; let _ = fs::File::open(&raw[0])?.read(&mut head); } let ts = head[0] == 0x47; let stem = d.file.rsplit_once('.').map_or(d.file.as_str(), |x| x.0).to_string(); let mut m = d.clone();
-        let done = match media::ffmpeg(&c.ffmpeg) {
+        let done = match media::ffmpeg(&self.eng.home, &c.ffmpeg) {
             Some(ff) => { let mut found = None; for ext in if sound { ["m4a", "mka"] } else { ["mp4", "mkv"] } { let o = dir.join(format!("out.{ext}")); if self.convert(&ff, &raw, &o)? { m.file = format!("{stem}.{ext}"); found = Some(o); break; } } found.ok_or_else(|| Error::Fatal("FFmpeg couldn't join this video.".into()))? }
             None if raw.len() == 1 => { m.file = format!("{stem}.{}", if ts { "ts" } else if sound { "m4a" } else { "mp4" }); raw[0].clone() }
-            None => return Err(Error::Fatal("This video's sound and picture come separately. Install FFmpeg or set its location in Options, then press Resume.".into())),
+            None => return Err(Error::Fatal("This video's sound and picture come separately, and PDM couldn't unpack FFmpeg to join them. Check that there is free space, then press Resume.".into())),
         };
         let n = fs::metadata(&done)?.len() as i64; fs::File::options().write(true).open(&done)?.sync_all()?; self.place(&m, &done)?; let mut x = self.item.get(); x.size = n; drop(x); let _ = fs::remove_dir_all(dir); Ok(())
     }

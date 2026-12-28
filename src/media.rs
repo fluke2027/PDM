@@ -75,8 +75,16 @@ pub fn decrypt(data: &[u8], key: &[u8], iv: &[u8; 16]) -> Option<Vec<u8>> {
     unsafe { let mut k = null_mut(); if BCryptGenerateSymmetricKey(BCRYPT_AES_CBC_ALG_HANDLE, &mut k, null_mut(), 0, key.as_ptr(), 16, 0) != 0 { return None; } let mut v = *iv; let mut o = vec![0u8; data.len()]; let mut n = 0; let e = BCryptDecrypt(k, data.as_ptr(), data.len() as u32, null::<c_void>(), v.as_mut_ptr(), 16, o.as_mut_ptr(), o.len() as u32, &mut n, BCRYPT_BLOCK_PADDING); BCryptDestroyKey(k); if e != 0 { return None; } o.truncate(n as usize); Some(o) }
 }
 
-/// Finds FFmpeg: the path from Options, next to PDM, or on the PATH.
-pub fn ffmpeg(set: &str) -> Option<std::path::PathBuf> { program(set, "ffmpeg.exe") }
+/// The small FFmpeg that comes inside PDM, built by ffmpeg/build.sh, and its SHA-256.
+static OWN: &[u8] = include_bytes!("../assets/ffmpeg.lzms"); static OWN_SHA: &[u8; 32] = include_bytes!("../assets/ffmpeg.sha256");
+pub const LICENCE: &str = include_str!("../ffmpeg/LICENCE.txt");
+/// FFmpeg: the one chosen in Options, or else PDM's own.
+pub fn ffmpeg(home: &std::path::Path, set: &str) -> Option<std::path::PathBuf> { if !set.trim().is_empty() { if let Some(p) = program(set, "ffmpeg.exe") { return Some(p); } } own_ffmpeg(home) }
+/// Unpacks PDM's own FFmpeg the first time, or when the one that is there isn't exactly it.
+fn own_ffmpeg(home: &std::path::Path) -> Option<std::path::PathBuf> {
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(()); let _g = ONE.lock().unwrap_or_else(|e| e.into_inner()); let d = crate::tube::folder(home); let p = d.join("ffmpeg.exe"); let right = |b: &[u8]| crate::sys::sha256(b) == *OWN_SHA; if std::fs::read(&p).is_ok_and(|b| right(&b)) { return Some(p); }
+    let b = crate::sys::unpack(OWN).filter(|b| right(b))?; std::fs::create_dir_all(&d).ok()?; let _ = std::fs::write(d.join("FFmpeg licence.txt"), LICENCE); let new = d.join(format!("ffmpeg.new-{}", &crate::sys::random_id()[..8])); let r = std::fs::write(&new, b).and_then(|_| crate::tube::swap(&new, &p)); if r.is_err() { let _ = std::fs::remove_file(new); return None; } Some(p)
+}
 /// Finds a program PDM works with: the file or folder that was set, or else next to PDM, on the PATH, or among Scoop's.
 pub fn program(set: &str, name: &str) -> Option<std::path::PathBuf> {
     let ok = |p: std::path::PathBuf| if p.is_file() { Some(p) } else { None }; if !set.trim().is_empty() { let p = std::path::PathBuf::from(set.trim()); return ok(p.clone()).or_else(|| ok(p.join(name))); }
