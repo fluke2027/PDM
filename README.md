@@ -32,7 +32,7 @@ Fast downloads, videos and torrents for Windows, in one small program with a cla
 - Several queues, each with an order, a schedule (weekdays or a single date) and something to do afterwards: exit, sleep or shut down, with 60 seconds to cancel.
 - Speed limits for everything or one download, and a data limit such as 5 GB every 4 hours.
 
-**Browser** (Chrome, Edge, Brave and other Chromium browsers)
+**Browser** (Chrome, Edge, Brave and other Chromium browsers, and Firefox 142 or later)
 - Takes over downloads, including ones that need a login. Hold Alt while clicking to leave one to the browser.
 - A download button on videos, YouTube included, and "Download all links" in the right-click menu.
 - Choose in Options which file types, sizes and sites it applies to.
@@ -51,7 +51,7 @@ Run `PDM-Setup`. It installs for your account only, adds shortcuts, and connects
 
 The setup isn't signed with a paid certificate, so Windows may say it doesn't know the publisher. Choose More info, then Run anyway. You can compare the file with `SHA256SUMS.txt` on the release page first.
 
-**Adding the browser extension.** Browsers let only you add an extension that isn't from their store. At the end, setup shows your browsers with a button each, which opens a short guide in that browser. You can come back to it in Options, Browser, Add to a browser.
+**Adding the browser extension.** Browsers let only you add an extension that isn't from their store. At the end, setup shows your browsers with a button each, which opens a short guide in that browser. Firefox needs no guide: it asks whether to add PDM. You can come back to it in Options, Browser, Add to a browser.
 
 **Portable:** `PDM-Portable` on the release page runs without installing, from any folder or USB stick. It keeps its settings, list and torrents beside itself in `PDM-Data`, so move the two together. To update it, save the new version in the same folder. Saved passwords and logins only work on the Windows account that saved them; they stay stored while you use PDM elsewhere. Connecting a browser, starting with Windows and opening torrents by default are settings of the PC, so choose them again on each one.
 
@@ -81,7 +81,6 @@ Found a security problem? Please report it privately through the repository's Se
 
 - Copy-protected video (Netflix and similar) and live streams.
 - YouTube playlists, and videos that need a sign-in: private, for members or age-restricted.
-- Firefox.
 - FTP over TLS, and SOCKS proxies.
 - Torrents that exist only in the newer v2 format, encrypted torrent connections, µTP, and opening a port on your router. Sharing works best if you allow incoming connections in Options, Torrents.
 
@@ -96,7 +95,7 @@ Found a security problem? Please report it privately through the repository's Se
 - `run-tests.sh` (Git Bash) runs the engine against local servers that misbehave on purpose, and drives the real windows off-screen, saving screenshots to `target\shots`. Add `release` to test the optimised build.
 - `tests\setup-test.ps1` installs, updates and removes PDM in a temporary folder. `tests\update-test.ps1` lets it update itself from a local server. `tests\portable-test.ps1` runs the portable version from a drive whose letter changes.
 - To publish your own builds with updates, run `release-key.ps1` once, and change the address in `src/update.rs`. `build.cmd` then makes a signed `update.txt` to attach to each release.
-- `node tests/extension-test.mjs` checks the extension in simulation, and `tests\browser-test.ps1 -Browser <path>` runs it in a throwaway profile of a real browser.
+- `node tests/extension-test.mjs` checks the extension in simulation, and `tests\browser-test.ps1 -Browser <path>` runs it in a throwaway profile of a real browser. `tests\firefox-test.ps1 -Browser <path to firefox.exe>` does the same in Firefox, without showing its window.
 
 | File | What it does |
 |---|---|
@@ -106,7 +105,7 @@ Found a security problem? Please report it privately through the repository's Se
 | `src/tube.rs` | YouTube, through yt-dlp |
 | `src/bt.rs`, `src/swarm.rs`, `src/torrent.rs` | Torrents: files and links, the protocol, and running them as downloads. Written from the public BitTorrent specifications. |
 | `src/grab.rs` | Link lists, site grabber, batches, import and export |
-| `src/browser.rs`, `extension/` | The link to browsers |
+| `src/browser.rs`, `extension/`, `firefox/` | The link to browsers, and what is different for Firefox |
 | `src/install.rs`, `src/update.rs` | Setup, removal and signed updates |
 | `src/app.rs`, `src/dialogs.rs`, `src/tools.rs`, `src/ui.rs` | Windows |
 

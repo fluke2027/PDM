@@ -8,6 +8,10 @@ pub const HOST: &str = "app.pdm.host"; pub const EXTENSION: &str = "kdpibnddoomc
 /// Ids of the extension in the browsers' stores, once it is listed there.
 pub const CHROME_STORE: &str = ""; pub const EDGE_STORE: &str = "";
 fn origins() -> Vec<String> { [EXTENSION, CHROME_STORE, EDGE_STORE].iter().filter(|i| !i.is_empty()).map(|i| format!("chrome-extension://{i}/")).collect() }
+/// The extension's id in Firefox, which names it in its own way, and the extension itself, signed by Mozilla. Empty until it has been signed.
+pub const FIREFOX: &str = "{8b1a5487-f4cf-4757-967a-3b872c64b9d9}"; pub static XPI: &[u8] = include_bytes!("../firefox/pdm.xpi"); const FOX: &str = r"Software\Mozilla\NativeMessagingHosts\";
+/// Whether Firefox started this process for our extension: it passes the path of the file that describes PDM, and the extension's id.
+pub fn from_firefox(a: &[String]) -> bool { a.len() >= 2 && a[1] == FIREFOX && Path::new(&a[0]).file_name().is_some_and(|n| n == FOX_FILE) } pub const FOX_FILE: &str = "app.pdm.host.firefox.json";
 /// Whether a browser started this process for our extension.
 pub fn ours(origin: &str) -> bool { origins().iter().any(|o| o == origin) }
 // Brave, Vivaldi, Opera and other Chromium browsers read Chrome's key.
@@ -18,18 +22,19 @@ static FILES: [(&str, &[u8]); 9] = ext!("manifest.json", "background.js", "conte
 pub fn exe() -> PathBuf { std::env::current_exe().unwrap_or_default() }
 pub fn extension_folder(home: &Path) -> PathBuf { home.join("extension") }
 fn host_file(home: &Path) -> PathBuf { home.join(format!("{HOST}.json")) }
-fn host_json() -> String { format!("{{\r\n  \"name\": \"{HOST}\",\r\n  \"description\": \"PDM\",\r\n  \"path\": \"{}\",\r\n  \"type\": \"stdio\",\r\n  \"allowed_origins\": [ {} ]\r\n}}\r\n", exe().display().to_string().replace('\\', "\\\\"), origins().iter().map(|o| format!("\"{o}\"")).collect::<Vec<_>>().join(", ")) }
+fn describe(who: &str, ids: &[String]) -> String { format!("{{\r\n  \"name\": \"{HOST}\",\r\n  \"description\": \"PDM\",\r\n  \"path\": \"{}\",\r\n  \"type\": \"stdio\",\r\n  \"{who}\": [ {} ]\r\n}}\r\n", exe().display().to_string().replace('\\', "\\\\"), ids.iter().map(|o| format!("\"{o}\"")).collect::<Vec<_>>().join(", ")) }
+fn host_json() -> String { describe("allowed_origins", &origins()) } fn fox_json() -> String { describe("allowed_extensions", &[FIREFOX.into()]) }
 
-fn registered(name: &str) -> Option<String> { let mut b = [0u16; 1024]; let mut n = 2048u32; if unsafe { RegGetValueW(HKEY_CURRENT_USER, w(&format!("{}{name}", KEYS[0])).as_ptr(), null(), RRF_RT_REG_SZ, null_mut(), b.as_mut_ptr() as *mut c_void, &mut n) == 0 } { Some(from_w(&b)) } else { None } }
-pub fn connected(home: &Path) -> bool { let f = host_file(home); registered(HOST).is_some_and(|r| r.eq_ignore_ascii_case(&f.display().to_string())) && f.exists() }
+fn registered(key: &str, name: &str) -> Option<String> { let mut b = [0u16; 1024]; let mut n = 2048u32; if unsafe { RegGetValueW(HKEY_CURRENT_USER, w(&format!("{key}{name}")).as_ptr(), null(), RRF_RT_REG_SZ, null_mut(), b.as_mut_ptr() as *mut c_void, &mut n) == 0 } { Some(from_w(&b)) } else { None } }
+pub fn connected(home: &Path) -> bool { let f = host_file(home); registered(KEYS[0], HOST).is_some_and(|r| r.eq_ignore_ascii_case(&f.display().to_string())) && f.exists() }
 pub fn connect(home: &Path) -> io::Result<()> {
     let d = extension_folder(home); fs::create_dir_all(&d)?; for (n, b) in FILES { fs::write(d.join(n), b)?; }
-    fs::write(host_file(home), host_json())?; let v = w(&host_file(home).display().to_string()); for k in KEYS { let e = unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, w(&format!("{k}{HOST}")).as_ptr(), null(), REG_SZ, v.as_ptr() as *const c_void, v.len() as u32 * 2) }; if e != 0 { return Err(io::Error::from_raw_os_error(e as i32)); } } Ok(())
+    fs::write(host_file(home), host_json())?; let f = home.join(FOX_FILE); fs::write(&f, fox_json())?; let (v, x) = (w(&host_file(home).display().to_string()), w(&f.display().to_string())); for (k, v) in KEYS.iter().map(|k| (*k, &v)).chain([(FOX, &x)]) { let e = unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, w(&format!("{k}{HOST}")).as_ptr(), null(), REG_SZ, v.as_ptr() as *const c_void, v.len() as u32 * 2) }; if e != 0 { return Err(io::Error::from_raw_os_error(e as i32)); } } Ok(())
 }
-pub fn disconnect() { for k in KEYS { unsafe { RegDeleteKeyW(HKEY_CURRENT_USER, w(&format!("{k}{HOST}")).as_ptr()); } } }
+pub fn disconnect() { for k in KEYS.iter().chain([&FOX]) { unsafe { RegDeleteKeyW(HKEY_CURRENT_USER, w(&format!("{k}{HOST}")).as_ptr()); } } }
 /// Keeps the connection working after PDM.exe is moved or updated.
 pub fn refresh(home: &Path) {
-    if !connected(home) { return; } let same = fs::read_to_string(host_file(home)).is_ok_and(|t| t == host_json()) && FILES.iter().all(|(n, b)| fs::read(extension_folder(home).join(n)).is_ok_and(|x| x == *b)); if !same { let _ = connect(home); }
+    if !connected(home) { return; } let fox = home.join(FOX_FILE); let same = fs::read_to_string(host_file(home)).is_ok_and(|t| t == host_json()) && fs::read_to_string(&fox).is_ok_and(|t| t == fox_json()) && registered(FOX, HOST).is_some_and(|r| r.eq_ignore_ascii_case(&fox.display().to_string())) && FILES.iter().all(|(n, b)| fs::read(extension_folder(home).join(n)).is_ok_and(|x| x == *b)); if !same { let _ = connect(home); }
 }
 // ---- pipe -------------------------------------------------------------------------------------
 /// Name shared by the mutex and pipe of one user and settings folder.

@@ -58,18 +58,22 @@ pub fn browsers() -> Vec<Browser> {
     let mut v: Vec<Browser> = vec![]; let list = r"Software\Clients\StartMenuInternet";
     for root in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] { unsafe { let mut k = null_mut(); if RegOpenKeyExW(root, w(list).as_ptr(), 0, KEY_READ, &mut k) != 0 { continue; } let mut i = 0; loop { let mut b = [0u16; 256]; let mut n = 256; if RegEnumKeyExW(k, i, b.as_mut_ptr(), &mut n, null(), null_mut(), null_mut(), null_mut()) != 0 { break; } i += 1; let key = format!(r"{list}\{}", from_w(&b));
         let Some(c) = read(root, &format!(r"{key}\shell\open\command"), "") else { continue }; let c = c.trim(); let exe = PathBuf::from(if let Some(r) = c.strip_prefix('"') { r.split('"').next().unwrap_or("") } else { c }); let file = exe.file_name().map_or(String::new(), |f| f.to_string_lossy().to_lowercase());
-        let Some(page) = (match file.as_str() { "chrome.exe" | "chromium.exe" => Some("chrome"), "msedge.exe" => Some("edge"), "brave.exe" => Some("brave"), "vivaldi.exe" => Some("vivaldi"), "opera.exe" | "launcher.exe" => Some("opera"), _ => None }) else { continue }; if !exe.is_file() || v.iter().any(|x| same(&x.exe, &exe)) { continue; } let name = read(root, &key, "").filter(|n| !n.is_empty() && !n.starts_with('@')).unwrap_or(file); v.push(Browser { name, exe, page: format!("{page}://extensions") });
+        let Some(page) = (match file.as_str() { "chrome.exe" | "chromium.exe" => Some("chrome"), "msedge.exe" => Some("edge"), "brave.exe" => Some("brave"), "vivaldi.exe" => Some("vivaldi"), "opera.exe" | "launcher.exe" => Some("opera"), "firefox.exe" if !browser::XPI.is_empty() => Some("firefox"), _ => None }) else { continue }; if !exe.is_file() || v.iter().any(|x| same(&x.exe, &exe)) { continue; } let name = read(root, &key, "").filter(|n| !n.is_empty() && !n.starts_with('@')).unwrap_or(file); v.push(Browser { name, exe, page: format!("{page}://extensions") });
     } RegCloseKey(k); } } v.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase())); v.truncate(6); v
 }
 /// Opens a page in that browser that walks through adding the extension.
 fn guide(b: &Browser, home: &Path) -> io::Result<()> {
+    if b.page.starts_with("firefox:") { let p = home.join("PDM for Firefox.xpi"); fs::write(&p, browser::XPI)?; return open(b, &p); }   // Firefox asks by itself
     let h = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('"', "&quot;"); let t = include_str!("../assets/guide.html").replace("{browser}", &h(&b.name)).replace("{page}", &h(&b.page)).replace("{folder}", &h(&browser::extension_folder(home).display().to_string())); let p = home.join("add-extension.html"); fs::write(&p, t)?;
+    open(b, &p)
+}
+fn open(b: &Browser, p: &Path) -> io::Result<()> {
     Command::new(&b.exe).arg(format!("file:///{}", p.display().to_string().replace('\\', "/").replace('%', "%25").replace(' ', "%20").replace('#', "%23"))).spawn().map(|_| ())
 }
 /// One line and button for each browser, starting at `y`. Button numbers start at 100.
-fn rows(f: &Form, v: &[Browser], y: i32) { for (i, b) in v.iter().enumerate() { let y = y + 32 * i as i32; f.label(9, &b.name, Ink::Text, (24, y + 2, 250, 24)); f.button(100 + i as i32, "Add extension...", 290, y, 130); } if v.is_empty() { f.label(9, "No browser that can use PDM's extension was found.", Ink::Sub, (24, y, 400, 24)); } }
+fn rows(f: &Form, v: &[Browser], y: i32) { for (i, b) in v.iter().enumerate() { let y = y + 32 * i as i32; f.label(9, &b.name, Ink::Text, (24, y + 2, 250, 24)); f.button(100 + i as i32, "Add extension...", 290, y, 130); } if v.is_empty() { f.label(9, "No browser that can use PDM's extension was found. It works in Chrome, Edge, Brave, Firefox and browsers like them.", Ink::Sub, (24, y, 400, 24)); } }
 fn row(f: &Form, id: i32, v: &[Browser], home: &Path) { if let Some(b) = (id >= 100).then(|| v.get(id as usize - 100)).flatten() { match guide(b, home) { Ok(()) => { f.set(id, "Open again..."); } Err(e) => say(f.hwnd(), "Browser", &format!("PDM couldn't open {}.\n{e}", b.name)) } } }
-const HOW: &str = "Browsers let only you add an extension that isn't from their store. Each button opens a short guide in that browser; it takes about half a minute.";
+const HOW: &str = "Browsers let only you add an extension that isn't from their store. Each button opens a short guide in that browser; it takes about half a minute. Firefox asks you directly.";
 /// The same list, from Options.
 pub fn add_to_browsers(owner: HWND, home: &Path) { let v = browsers(); let y = 78 + 32 * v.len().max(1) as i32; let f = Form::new(owner, "Add PDM to a browser", (440, y + 52), false, false); f.label(9, HOW, Ink::Sub, (16, 14, 408, 58)); rows(&f, &v, 74); f.button(OK, "Close", 336, y + 12, 88); let home = home.to_path_buf(); f.handler(On(move |f, id, _| if id == OK { f.end(OK) } else { row(f, id, &v, &home) })); f.modal(owner); }
 
@@ -126,7 +130,7 @@ pub fn remove(a: &[String], home: &Path) -> i32 {
     for c in copies().iter().filter(|c| same(&c.2, &exe)) { if !exit(c) { return fail(); } } let end = Instant::now() + Duration::from_secs(10); while exe.exists() && fs::remove_file(&exe).is_err() { if Instant::now() > end { return fail(); } std::thread::sleep(Duration::from_millis(150)); }
     for l in links() { let _ = fs::remove_file(l); } for n in ["LICENSE.txt", LGPL, "PDM.new"] { let _ = fs::remove_file(dir.join(n)); } let _ = fs::remove_dir(&dir);   // stays if anything else is in it
     scan::start_with_windows(&exe, None); scan::forget_torrents(); offer_store(false); browser::disconnect(); unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, w(ENTRY).as_ptr()); }
-    let _ = fs::remove_dir_all(browser::extension_folder(home)); let _ = fs::remove_dir_all(crate::tube::folder(home)); for n in ["add-extension.html", "app.pdm.host.json"] { let _ = fs::remove_file(home.join(n)); }
+    let _ = fs::remove_dir_all(browser::extension_folder(home)); let _ = fs::remove_dir_all(crate::tube::folder(home)); for n in ["add-extension.html", "app.pdm.host.json", browser::FOX_FILE, "PDM for Firefox.xpi"] { let _ = fs::remove_file(home.join(n)); }
     if has("--purge") { let _ = fs::remove_dir_all(home.join("torrents")); for n in ["settings.xml", "settings.xml.bak", "downloads.xml", "downloads.xml.bak"] { let _ = fs::remove_file(home.join(n)); } let _ = fs::remove_dir(home); }
     if !has("--quiet") { say(null_mut(), "Remove PDM", "PDM has been removed."); } 0
 }

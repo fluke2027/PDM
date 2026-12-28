@@ -1,0 +1,7 @@
+# Makes the Firefox version of the extension from the shared files in extension\, with the differences in manifest-changes.json. usage: firefox\pack.ps1 [-Out file.xpi]
+# Firefox only keeps extensions signed by Mozilla. Upload the file at addons.mozilla.org ("On your own"), and put the signed one in firefox\pdm.xpi, which goes into PDM.
+param([string]$Out = "$PSScriptRoot\..\dist\firefox\PDM-firefox.xpi")
+$ErrorActionPreference = 'Stop'; $src = "$PSScriptRoot\..\extension"; $t = "$PSScriptRoot\..\target\firefox"; if (Test-Path $t) { Remove-Item $t -Recurse }; Copy-Item $src $t -Recurse
+$m = Get-Content "$t\manifest.json" -Raw | ConvertFrom-Json; $c = Get-Content "$PSScriptRoot\manifest-changes.json" -Raw | ConvertFrom-Json; foreach ($n in $c.remove) { $m.PSObject.Properties.Remove($n) }; foreach ($p in $c.set.PSObject.Properties) { $m | Add-Member $p.Name $p.Value -Force }
+[IO.File]::WriteAllText("$t\manifest.json", ($m | ConvertTo-Json -Depth 20)); $dir = Split-Path $Out; New-Item -ItemType Directory -Force $dir | Out-Null; $Out = Join-Path (Resolve-Path $dir) (Split-Path $Out -Leaf); if (Test-Path $Out) { Remove-Item $Out }
+Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem; $z = [IO.Compression.ZipFile]::Open($Out, 'Create'); foreach ($f in Get-ChildItem $t -File) { [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($z, $f.FullName, $f.Name) }; $z.Dispose(); "$Out ($($m.version))"

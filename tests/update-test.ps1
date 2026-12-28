@@ -31,7 +31,7 @@ try {
 } finally {
     if ($server -and -not $server.HasExited) { $server.Kill() }; Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -like "$work\*" } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
     if ((Get-ItemProperty $un -ErrorAction SilentlyContinue).InstallLocation -like "$work\*") { Remove-Item $un -Recurse }
-    foreach ($r in 'Google\Chrome', 'Microsoft\Edge', 'Chromium') { $k = "HKCU:\Software\$r\NativeMessagingHosts\app.pdm.host"; if ((Get-ItemProperty $k -ErrorAction SilentlyContinue).'(default)' -like "$work\*") { Remove-Item $k } }
+    foreach ($r in 'Google\Chrome', 'Microsoft\Edge', 'Chromium', 'Mozilla') { $k = "HKCU:\Software\$r\NativeMessagingHosts\app.pdm.host"; if ((Get-ItemProperty $k -ErrorAction SilentlyContinue).'(default)' -like "$work\*") { Remove-Item $k } }
     Start-Sleep -Milliseconds 300; Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue; Get-ChildItem "$env:LOCALAPPDATA\Temp" -Directory | Where-Object Name -match '^PDM-update-[0-9a-f]{32}$' | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
 }
 "$script:bad failed"; exit $script:bad

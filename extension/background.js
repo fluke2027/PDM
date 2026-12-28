@@ -1,5 +1,6 @@
 // Offers browser downloads, videos and links to PDM. If PDM can't take a download, the browser carries on as if nothing happened.
-const HOST = "app.pdm.host", BUILD = "1.4.2";   // the version of this script; the manifest can be newer than the script a browser has stored
+const HOST = "app.pdm.host", BUILD = "1.5.0";   // the version of this script; the manifest can be newer than the script a browser has stored
+const FIREFOX = !chrome.downloads.onDeterminingFilename;   // it can't hold a download back, and gets this extension from Mozilla, not from PDM's files
 const isMagnet = u => /^magnet:\?/i.test(u || "");
 const isWeb = u => /^https?:\/\//i.test(u || "");
 const siteOf = u => { try { return new URL(u).hostname; } catch { return ""; } };
@@ -20,50 +21,63 @@ async function rules() {
   try {
     const r = await native({ type: "rules" }); if (!r || !r.ok) throw 0;
     await chrome.storage.local.set({ rules: { types: r.types, minMB: r.minMB, skip: r.skip, key: r.key, video: r.video } });
-    const { tried } = await chrome.storage.local.get("tried"), now = r.build; if (now && now !== BUILD && tried !== now) { fresh = now; renew(); }
+    const { tried } = await chrome.storage.local.get("tried"), now = r.build; if (!FIREFOX && now && now !== BUILD && tried !== now) { fresh = now; renew(); }
     return r;
   } catch { return null; }
 }
 async function savedRules() { const { rules: r = { types: "", minMB: 5, skip: "", key: "Alt", video: true } } = await chrome.storage.local.get("rules"); return r; }
 
 // ---- sending ----
-async function cookiesFor(urls) {
+async function cookiesFor(urls, storeId) {
   const seen = new Map();
-  for (const url of urls) for (const c of await chrome.cookies.getAll({ url })) seen.set([c.domain, c.path, c.name].join("\n"), { domain: c.domain, path: c.path, secure: c.secure, hostOnly: c.hostOnly, name: c.name, value: c.value });
+  for (const url of urls) for (const c of await chrome.cookies.getAll(storeId ? { url, storeId } : { url })) seen.set([c.domain, c.path, c.name].join("\n"), { domain: c.domain, path: c.path, secure: c.secure, hostOnly: c.hostOnly, name: c.name, value: c.value });
   return [...seen.values()];
 }
-async function send(type, m, cookieUrls) {
-  try { const r = await native({ type, userAgent: navigator.userAgent, cookies: await cookiesFor(new Set(cookieUrls.filter(isWeb))), ...m }); mark(r && r.ok); return !!(r && r.ok); }
+async function send(type, m, cookieUrls, store) {
+  try { const r = await native({ type, userAgent: navigator.userAgent, cookies: await cookiesFor(new Set(cookieUrls.filter(isWeb)), store), ...m }); mark(r && r.ok); return !!(r && r.ok); }
   catch { mark(false); return false; }
+}
+
+// ---- things to remember ----
+// Browsers end this script when it has nothing to do, so what a later event needs is kept in the browser's session storage. Changes go one after another.
+function memory(name) {
+  const m = new Map(), k = "m-" + name; let last = chrome.storage.session.get(k).then(x => { for (const [a, b] of x[k] || []) m.set(a, b); }).catch(() => {});
+  return { change: f => { last = last.then(() => { if (f(m) === false) return; while (m.size > 100) m.delete(m.keys().next().value); return chrome.storage.session.set({ [k]: [...m] }); }).catch(e => console.warn(e)); return last; }, read: async () => { await last; return m; } };
 }
 
 // ---- downloads ----
 // A download that answers a submitted form can't be fetched again with a plain request, so those stay in the browser.
-const posts = new Map();
+const posts = memory("posts"), skips = memory("skip");
 chrome.webRequest.onBeforeRequest.addListener(d => {
   if (d.type === "main_frame" && d.tabId >= 0) chrome.storage.session.remove("v" + d.tabId);
-  if (d.method === "GET") posts.delete(d.url); else posts.set(d.url, Date.now());
-  for (const [u, t] of posts) if (Date.now() - t > 300000) posts.delete(u);
+  posts.change(m => { if (d.method === "GET") return m.delete(d.url); m.delete(d.url); m.set(d.url, Date.now()); });
 }, { urls: ["http://*/*", "https://*/*"], types: ["main_frame", "sub_frame", "other"] });
 
-let skipUntil = 0;
+const isPost = async u => Date.now() - ((await posts.read()).get(u) || 0) < 300000;
 async function wants(item, name) {
   const url = item.finalUrl || item.url;
-  if (item.incognito || item.byExtensionId || !isWeb(url) || posts.has(url) || Date.now() < skipUntil) return false;
+  if (item.incognito || item.byExtensionId || !isWeb(url) || await isPost(url) || Date.now() < ((await skips.read()).get("until") || 0)) return false;
   const { on = true, skip = [] } = await chrome.storage.local.get(["on", "skip"]); if (!on) return false;
   const r = await rules(); if (!r) { mark(false); return false; }
   const sites = [...skip, ...words(r.skip)]; if (under(siteOf(item.referrer), sites) || under(siteOf(url), sites)) return false;
   const ext = name.includes(".") ? name.split(".").pop().toLowerCase() : "";
   return words(r.types).includes(ext) || Math.max(item.totalBytes, item.fileSize) >= Math.max(r.minMB, 0) * 1048576 && r.minMB > 0;
 }
-chrome.downloads.onDeterminingFilename.addListener((item, suggest) => {
+// The first address survives expiring redirects better, unless it was a form.
+async function hand(item, name) { const last = item.finalUrl || item.url, url = isWeb(item.url) && !await isPost(item.url) ? item.url : last, size = Math.max(item.totalBytes, item.fileSize); return send("download", { url, referrer: item.referrer || "", filename: name, size: size > 0 ? size : -1 }, [url, last], item.cookieStoreId); }
+if (FIREFOX) {
+  // Firefox goes on with the download while PDM is asked, so nothing is lost if PDM isn't there. Once PDM has it, Firefox's own is dropped.
+  const sizes = memory("sizes"); chrome.webRequest.onHeadersReceived.addListener(d => { const n = +header(d, "content-length"); if (n > 0) sizes.change(m => { m.set(d.url, n); }); }, { urls: ["http://*/*", "https://*/*"], types: ["main_frame", "sub_frame", "other"] }, ["responseHeaders"]);
+  // It only tells the last address of a download, so the first one is remembered here.
+  const began = memory("began"); chrome.webRequest.onBeforeRedirect.addListener(d => { if (!isWeb(d.redirectUrl)) return; began.change(m => { m.set(d.redirectUrl, m.get(d.url) || d.url); }); }, { urls: ["http://*/*", "https://*/*"], types: ["main_frame", "sub_frame", "other"] });
+  const drop = async id => { await chrome.downloads.cancel(id).catch(() => {}); const [d] = await chrome.downloads.search({ id }); if (d && d.state === "complete") await chrome.downloads.removeFile(id).catch(() => {}); await chrome.downloads.erase({ id }).catch(() => {}); };
+  chrome.downloads.onCreated.addListener(item => { during(async () => { const name = item.filename.split(/[\\/]/).pop(); item.totalBytes = Math.max(item.totalBytes, (await sizes.read()).get(item.url) || -1); item.finalUrl = item.url; item.url = (await began.read()).get(item.url) || item.url; if (await wants(item, name) && await hand(item, name)) await drop(item.id); }).catch(e => console.warn(e)); });
+} else chrome.downloads.onDeterminingFilename.addListener((item, suggest) => {
   during(async () => {
     try {
       const name = item.filename.split(/[\\/]/).pop();
       if (await wants(item, name)) {
-        // The first address survives expiring redirects better, unless it was a form.
-        const last = item.finalUrl || item.url, url = isWeb(item.url) && !posts.has(item.url) ? item.url : last, size = Math.max(item.totalBytes, item.fileSize);
-        if (await send("download", { url, referrer: item.referrer || "", filename: name, size: size > 0 ? size : -1 }, [url, last])) { await chrome.downloads.cancel(item.id); await chrome.downloads.erase({ id: item.id }); }
+        if (await hand(item, name)) { await chrome.downloads.cancel(item.id); await chrome.downloads.erase({ id: item.id }); }
       }
     } catch (e) { console.warn(e); }
     try { suggest(); } catch { /* already cancelled */ }
@@ -142,7 +156,7 @@ async function grab(tab, i, page) {
   if (i === "youtube") return grabTube(tab, page);
   if (tab.incognito) return false; const own = String(i).startsWith("src ") && isWeb(i.slice(4)) ? { url: i.slice(4), kind: "file", type: "", size: 0, page: isWeb(page) ? page : "" } : null, v = own || (await saved(tab.id)).find(v => v.id === i); if (!v) return false;
   const title = (tab.title || "video").slice(0, 120), ext = v.type.includes("webm") || /\.webm$/i.test(plain(v.url)) ? ".webm" : v.type.includes("matroska") ? ".mkv" : ".mp4";
-  return send("video", { url: v.url, kind: v.kind, filename: title + (v.kind === "file" ? ext : ""), size: v.size || -1, referrer: isWeb(v.page) ? v.page : tab.url }, [v.url, tab.url]);
+  return send("video", { url: v.url, kind: v.kind, filename: title + (v.kind === "file" ? ext : ""), size: v.size || -1, referrer: isWeb(v.page) ? v.page : tab.url }, [v.url, tab.url], tab.cookieStoreId);
 }
 
 // ---- all links on a page ----
@@ -156,7 +170,7 @@ function collect(selected) {   // runs inside the page
 async function allLinks(tab, selected) {
   if (!tab || tab.incognito || !isWeb(tab.url)) return mark(false), false; const got = await chrome.scripting.executeScript({ target: { tabId: tab.id, allFrames: !selected }, func: collect, args: [!!selected] });
   const links = [...new Map(got.flatMap(r => r.result || []).map(l => [l.url, l])).values()].slice(0, 8000); if (!links.length) return mark(false), false;
-  const hosts = [...new Map(links.map(l => [siteOf(l.url), l.url])).values()].slice(0, 20); return send("links", { links, referrer: tab.url }, [tab.url, ...hosts]);
+  const hosts = [...new Map(links.map(l => [siteOf(l.url), l.url])).values()].slice(0, 20); return send("links", { links, referrer: tab.url }, [tab.url, ...hosts], tab.cookieStoreId);
 }
 
 // ---- menus and messages ----
@@ -171,12 +185,12 @@ chrome.runtime.onInstalled.addListener(() => {
 chrome.runtime.onStartup.addListener(rules);
 chrome.contextMenus.onClicked.addListener((info, tab) => during(async () => {
   if (info.menuItemId !== "get") return allLinks(tab, info.menuItemId === "sel");
-  const url = info.linkUrl || info.srcUrl; if ((isWeb(url) || isMagnet(url)) && !(tab && tab.incognito)) await send("download", { url, referrer: info.frameUrl || info.pageUrl, filename: "", size: -1 }, [url]); else mark(false);
+  const url = info.linkUrl || info.srcUrl; if ((isWeb(url) || isMagnet(url)) && !(tab && tab.incognito)) await send("download", { url, referrer: info.frameUrl || info.pageUrl, filename: "", size: -1 }, [url], tab && tab.cookieStoreId); else mark(false);
 }));
 async function allowed(tab) { const r = await savedRules(), { skip = [], on = true } = await chrome.storage.local.get(["skip", "on"]); return on && r.video !== false && !!tab && !tab.incognito && !under(siteOf(tab.url), [...skip, ...words(r.skip)]); }
 chrome.runtime.onMessage.addListener((m, from, reply) => {
   const work = {
-    skip: async () => { skipUntil = Date.now() + 4000; },
+    skip: () => skips.change(m => { m.set("until", Date.now() + 4000); }),
     any: async () => await allowed(from.tab) && (!!youtubeId(m.page) || (await saved(from.tab.id)).length > 0),
     videos: async () => await allowed(from.tab) ? videosIn(from.tab.id, m.page, m.on) : [],
     grab: async () => grab(from.tab, m.i, m.page),

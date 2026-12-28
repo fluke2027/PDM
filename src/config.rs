@@ -60,7 +60,7 @@ settings! {
     torrent_peers "TorrentPeers" u32 = 60; upload_limit "UploadLimit" i64 = 0; seed_on "Seed" bool = true; seed_percent "SeedPercent" u32 = 100; dht "FindPeers" bool = true; listen_on "AcceptPeers" bool = false; listen_port "PeerPort" u32 = 51423;
     update_on "Updates" bool = true; update_last "UpdatesChecked" i64 = 0; update_skip "UpdatesSkip" String = String::new(); resume "Resume" String = String::new();
 }
-pub const AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) PDM/1.4";
+pub const AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) PDM/1.5";
 /// Everything in the default categories except plain text, which browsers show themselves.
 pub fn default_capture() -> String { DEFAULT_CATEGORIES.iter().flat_map(|c| c.1.split(' ')).filter(|t| !matches!(*t, "txt" | "csv" | "rtf")).collect::<Vec<_>>().join(" ") }
 

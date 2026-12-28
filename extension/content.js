@@ -4,6 +4,8 @@
   chrome.storage.local.get("rules").then(({ rules }) => { if (rules && rules.key) key = rules.key; }); chrome.storage.onChanged.addListener(c => { if (c.rules && c.rules.newValue) key = c.rules.newValue.key; });
   const held = e => ({ Alt: e.altKey, Ctrl: e.ctrlKey, Shift: e.shiftKey })[key] === true;
   for (const t of ["pointerdown", "click"]) addEventListener(t, e => { if (e.isTrusted && held(e)) ask({ type: "skip" }); }, true);
+  // Firefox does nothing on Alt and a click, so there the click is repeated without the key.
+  if (chrome.runtime.getURL("").startsWith("moz-")) addEventListener("click", async e => { const a = e.isTrusted && !e.defaultPrevented && e.button === 0 && e.altKey && key === "Alt" && e.composedPath().find(n => n.localName === "a" && n.href); if (!a) return; e.preventDefault(); await ask({ type: "skip" }); a.click(); });
   async function ask(m) { try { return await chrome.runtime.sendMessage(m); } catch { return null; } }   // the extension was reloaded
 
   chrome.runtime.onMessage.addListener(m => { if (m.type === "videos") look(); });

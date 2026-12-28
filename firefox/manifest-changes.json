@@ -1,0 +1,14 @@
+{
+  "remove": ["key", "minimum_chrome_version"],
+  "set": {
+    "background": { "scripts": ["background.js"] },
+    "browser_specific_settings": {
+      "gecko": {
+        "id": "{8b1a5487-f4cf-4757-967a-3b872c64b9d9}",
+        "strict_min_version": "142.0",
+        "update_url": "https://github.com/fluke2027/PDM/raw/main/firefox/updates.json",
+        "data_collection_permissions": { "required": ["authenticationInfo", "browsingActivity", "websiteContent"] }
+      }
+    }
+  }
+}
