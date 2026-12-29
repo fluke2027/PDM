@@ -188,6 +188,14 @@ unsafe extern "system" fn list_proc(h: HWND, m: u32, wp: WPARAM, l: LPARAM, _: u
         } } }
     if m == WM_NCDESTROY { ImageList_Destroy(send(h, LVM_GETIMAGELIST, LVSIL_SMALL as usize, 0)); RemoveWindowSubclass(h, Some(list_proc), 1); } DefSubclassProc(h, m, wp, l)
 }
+/// Lets a canvas take the mouse, and reports when it is dragged.
+unsafe extern "system" fn grip_proc(h: HWND, m: u32, wp: WPARAM, l: LPARAM, _: usize, _: usize) -> LRESULT {
+    match m {
+        WM_NCHITTEST => return HTCLIENT as isize, WM_SETCURSOR => { SetCursor(LoadCursorW(null_mut(), IDC_HAND)); return 1; }
+        WM_LBUTTONDOWN => { let mut p = POINT { x: (l & 0xffff) as i16 as i32, y: (l >> 16) as i16 as i32 }; ClientToScreen(h, &mut p); if DragDetect(h, p) != 0 { send(GetParent(h), WM_COMMAND, (PULLED << 16) as usize | (GetDlgCtrlID(h) as usize & 0xffff), h as isize); } return 0; }
+        WM_NCDESTROY => { RemoveWindowSubclass(h, Some(grip_proc), 4); } _ => {}
+    } DefSubclassProc(h, m, wp, l)
+}
 /// Draws a closed drop-down in the theme's colours; Windows only knows its own grey.
 unsafe extern "system" fn combo_proc(h: HWND, m: u32, wp: WPARAM, l: LPARAM, _: usize, _: usize) -> LRESULT {
     match m {
@@ -244,7 +252,7 @@ impl Ink { fn color(self) -> u32 { let p = pal(); match self { Ink::Text => p.te
 #[derive(Clone, Copy, PartialEq)] enum Kind { Label(Ink), Field, Plain, Button, Check, Tab, Combo, List, Draw }
 struct Control { h: HWND, id: i32, kind: Kind, page: i32 }
 pub struct Form { hwnd: Cell<HWND>, /** The window that takes no clicks while this one is open. */ locks: Cell<HWND>, me: OnceCell<Weak<Form>>, act: OnceCell<Box<dyn Handler>>, all: RefCell<Vec<Control>>, page: Cell<i32>, adding: Cell<i32>, main: Cell<i32>, pub result: Cell<i32>, tabs: RefCell<Vec<String>> }
-pub const OK: i32 = 1; pub const CANCEL: i32 = 2; const TAB0: i32 = 9000;
+pub const PULLED: u32 = 0x700; pub const OK: i32 = 1; pub const CANCEL: i32 = 2; const TAB0: i32 = 9000;
 
 pub fn forms() -> Vec<Rc<Form>> { FORMS.with_borrow_mut(|v| { v.retain(|f| f.strong_count() > 0); v.iter().filter_map(|f| f.upgrade()).filter(|f| !f.hwnd().is_null()).collect() }) }
 
@@ -274,6 +282,8 @@ impl Form {
     pub fn combo(&self, id: i32, v: &[&str], sel: &str, x: i32, y: i32, wd: i32) -> HWND { let h = self.put("COMBOBOX", "", WS_TABSTOP | WS_VSCROLL | (CBS_DROPDOWNLIST | CBS_HASSTRINGS) as u32, id, Kind::Combo, (x, y, wd, 260)); for t in v.iter().copied().chain((!v.contains(&sel)).then_some(sel)) { let k = send(h, CB_ADDSTRING, 0, w(t).as_ptr() as isize); if t == sel { send(h, CB_SETCURSEL, k as usize, 0); } } unsafe { SetWindowSubclass(h, Some(combo_proc), 2, 0); } h }
     /// An area the handler paints.
     pub fn canvas(&self, id: i32, r: (i32, i32, i32, i32)) -> HWND { self.put("STATIC", "", SS_OWNERDRAW, id, Kind::Draw, r) }
+    /// A canvas the user can drag something from. The handler gets the command `PULLED`.
+    pub fn grip(&self, id: i32, t: &str, r: (i32, i32, i32, i32)) { let h = self.put("STATIC", t, SS_OWNERDRAW, id, Kind::Draw, r); unsafe { SetWindowSubclass(h, Some(grip_proc), 4, 0); } }
     pub fn list(&self, id: i32, cols: &[(&str, i32, bool)], r: (i32, i32, i32, i32)) -> HWND { self.rows(id, cols, r, true) }
     /// Like `list`, but several rows can be selected.
     pub fn table(&self, id: i32, cols: &[(&str, i32, bool)], r: (i32, i32, i32, i32)) -> HWND { self.rows(id, cols, r, false) }

@@ -1,5 +1,5 @@
 //! Every window except the main one.
-use crate::{app, browser, config::*, engine::*, http, media, net, scan, sys::*, tools, ui::*};
+use crate::{app, browser, config::*, drag, engine::*, http, media, net, scan, sys::*, tools, ui::*};
 use std::{cell::{Cell, RefCell}, time::Instant, ffi::c_void, mem::zeroed, path::{Path, PathBuf}, ptr::{null, null_mut}, rc::Rc, sync::Arc};
 use windows_sys::Win32::{Foundation::*, Graphics::Gdi::{InvalidateRect, HDC}, System::{Com::CoTaskMemFree, DataExchange::*, Memory::*}, UI::{Controls::{Dialogs::*, *}, Shell::*, WindowsAndMessaging::*}};
 
@@ -167,11 +167,28 @@ impl Handler for Progress {
 /// Remembers the progress window's size for next time.
 pub fn remember_size(eng: &Engine, h: HWND) { unsafe { let mut p: WINDOWPLACEMENT = zeroed(); p.length = size_of::<WINDOWPLACEMENT>() as u32; GetWindowPlacement(h, &mut p); let r = p.rcNormalPosition; if client(h).bottom != s(FOLDED) { let v = format!("{},{}", r.right - r.left, r.bottom - r.top); if eng.cfg().progress_size != v { eng.configure(|c| c.progress_size = v); } } } }
 
+/// The finished window. Its icon and the box at the bottom are the file itself: they can be dragged into a folder or another program.
+struct Finished { eng: Arc<Engine>, item: Arc<Item>, icons: [HICON; 2] }
+const GRIP: i32 = 16;
+impl Handler for Finished {
+    fn command(&self, f: &Rc<Form>, id: i32, code: u32) {
+        match id { 11 => { let off = f.checked(11); self.eng.configure(|c| c.show_complete = !off); } OK | 14 => { let d = self.item.get().clone(); if id == OK { open_file(f.hwnd(), &d); } else { open_folder(f.hwnd(), &d); } f.close(); } 8 | GRIP if code == PULLED => drag_out(f.hwnd(), std::slice::from_ref(&self.item)), _ => {} }
+    }
+    fn draw(&self, id: i32, dc: HDC, r: RECT) {
+        if id != GRIP { return draw_big(dc, r, self.icons[0]); } let p = pal(); boxed(dc, r, p.field, p.line, p.bg); let z = s(16); let t = "Drag and drop"; let x = (r.right - z - s(7) - text_width(t, Face::Normal)) / 2;
+        unsafe { DrawIconEx(dc, x, (r.bottom - z) / 2, self.icons[1], z, z, 0, null_mut(), DI_NORMAL); } text(dc, t, rect(x + z + s(7), 0, r.right, r.bottom), p.text, Face::Normal, LINE);
+    }
+}
+/// Lets the user drag the files of finished downloads somewhere.
+pub fn drag_out(owner: HWND, items: &[Arc<Item>]) {
+    if drag::out(owner, items) { return; } if let Some(p) = items.iter().find_map(|i| { let d = i.get(); (d.status == Status::Complete).then(|| d.path()) }) { say(owner, "Drag and drop", &format!("The file has been moved or deleted:\n{}", p.display())); }
+}
+
 pub fn complete(eng: &Arc<Engine>, item: &Arc<Item>) -> Rc<Form> {
-    let d = item.get().clone(); let f = Form::new(null_mut(), "Download complete", (520, 206), false, true); f.canvas(8, (14, 14, 36, 36)); f.label(10, "Download complete", Ink::Text, (60, 10, 440, 26)); f.face(10, Face::Big); f.label(9, &format!("Downloaded {}", app::size(d.size)), Ink::Sub, (60, 34, 440, 24)); f.label(15, &d.note, Ink::Sub, (314, 130, 200, 24));
+    let d = item.get().clone(); let f = Form::new(null_mut(), "Download complete", (520, 206), false, true); f.grip(8, "", (14, 14, 36, 36)); f.grip(GRIP, "Drag and drop", (244, 166, 150, 28)); f.label(10, "Download complete", Ink::Text, (60, 10, 440, 26)); f.face(10, Face::Big); f.label(9, &format!("Downloaded {}", app::size(d.size)), Ink::Sub, (60, 34, 440, 24)); f.label(15, &d.note, Ink::Sub, (314, 130, 200, 24));
     f.label(9, "Address", Ink::Text, (14, 66, 80, 24)); f.plain(12, &d.url, 100, 66, 406); f.label(9, "Saved as", Ink::Text, (14, 94, 80, 24)); f.plain(13, &d.path().display().to_string(), 100, 94, 406); f.check(11, "Don't show this window again", false, 14, 130, 300);
-    f.button(OK, "Open", 14, 166, 92); f.button(14, "Open folder", 114, 166, 110); f.button(CANCEL, "Close", 414, 166, 92); let e = eng.clone();
-    f.handler(WithIcon(file_icon(&d.file, true), move |f, id, _| match id { 11 => { let off = f.checked(11); e.configure(|c| c.show_complete = !off); } OK => { open_file(f.hwnd(), &d); f.close(); } 14 => { open_folder(f.hwnd(), &d); f.close(); } _ => {} })); show_at(&f, null_mut(), false); f
+    f.button(OK, "Open", 14, 166, 92); f.button(14, "Open folder", 114, 166, 110); f.button(CANCEL, "Close", 414, 166, 92);
+    let n = if d.path().is_dir() { "/" } else { &d.file }; f.handler(Finished { eng: eng.clone(), item: item.clone(), icons: [file_icon(n, true), file_icon(n, false)] }); show_at(&f, null_mut(), false); f
 }
 
 pub fn properties(owner: HWND, eng: &Arc<Engine>, item: &Arc<Item>) {

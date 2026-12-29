@@ -5,6 +5,7 @@ pub mod browser;
 pub mod bt;
 pub mod config;
 pub mod dialogs;
+pub mod drag;
 pub mod engine;
 pub mod ftp;
 pub mod grab;

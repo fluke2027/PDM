@@ -1,5 +1,5 @@
 //! The main window: menu, toolbar, categories, list, tray icon, and everything that starts from them.
-use crate::{browser::{self, Offer}, bt, install, portable, config::*, dialogs, engine::*, grab, http, media, scan, sys::*, tools, ui::*, update};
+use crate::{browser::{self, Offer}, bt, install, portable, config::*, dialogs, drag, engine::*, grab, http, media, scan, sys::*, tools, ui::*, update};
 use std::{cell::{Cell, RefCell}, collections::VecDeque, ffi::c_void, mem::zeroed, path::Path, ptr::{null, null_mut}, rc::Rc, sync::Arc};
 use windows_sys::{core::GUID, Win32::{Foundation::*, Globalization::*, Graphics::Gdi::*, System::{Com::*, DataExchange::*, Memory::*, Ole::*}, UI::{Controls::*, Input::KeyboardAndMouse::*, Shell::*, WindowsAndMessaging::*}}};
 
@@ -19,7 +19,7 @@ macro_rules! ids { ($($n:ident)*) => { #[allow(dead_code, non_camel_case_types, 
 ids! { ADD ADDCLIP EXIT OPEN FOLDER RESUME STOP AGAIN DELETE PROPS LIMIT STOPALL CLEAR SCHED STARTQ STOPQ OPTIONS SIDE ABOUT DEQUEUE UP DOWN COPY SHOW BATCH GRAB IMPORT EXPORT FIND DROPBOX HIDEBOX TORRENT UPDATE LOOK FILES SEQ ENDS TORR }
 const TO: i32 = 1000; const RUNQ: i32 = 1200; const HALTQ: i32 = 1400; const THEME: i32 = 1600; const SORT: i32 = 1800; const LOOKS: i32 = 1900;   // plus the number of the queue
 pub const TREE: i32 = 50; pub const LIST: i32 = 51; pub const TOOLS: i32 = 52; pub const SEARCH: i32 = 53;
-const ENDED: u32 = WM_APP + 1; const OFFER: u32 = WM_APP + 2; const TRAY: u32 = WM_APP + 3; pub const DROPPED: u32 = WM_APP + 4; const NEXT: u32 = WM_APP + 5; const REVEAL: u32 = WM_APP + 6; pub const PULL: u32 = WM_APP + 7; const DONE: u32 = WM_APP + 8; const SCANNED: u32 = WM_APP + 9; pub const NEWS: u32 = WM_APP + 10;
+const ENDED: u32 = WM_APP + 1; const OFFER: u32 = WM_APP + 2; const TRAY: u32 = WM_APP + 3; pub const DROPPED: u32 = WM_APP + 4; const NEXT: u32 = WM_APP + 5; const REVEAL: u32 = WM_APP + 6; pub const PULL: u32 = WM_APP + 7; const DONE: u32 = WM_APP + 8; const SCANNED: u32 = WM_APP + 9; pub const NEWS: u32 = WM_APP + 10; pub const MOVED: u32 = WM_APP + 12;
 const BAR: [(i32, &str, &str); 13] = [(ADD, "Add URL", "add"), (RESUME, "Resume", "resume"), (STOP, "Stop", "stop"), (STOPALL, "Stop All", "stopall"), (0, "", ""), (DELETE, "Delete", "delete"), (CLEAR, "Delete Completed", "clear"), (0, "", ""), (OPTIONS, "Options", "options"), (SCHED, "Scheduler", "schedule"), (0, "", ""), (STARTQ, "Start Queue", "startq"), (STOPQ, "Stop Queue", "stopq")];
 const COLS: [(&str, i32, bool); 8] = [("File Name", 262, false), ("Q", 36, false), ("Size", 84, true), ("Status", 118, false), ("Time left", 96, false), ("Transfer rate", 96, true), ("Last Try Date", 126, false), ("Description", 130, false)];
 const CTX: [(i32, &str); 17] = [(OPEN, "Open"), (FOLDER, "Open folder"), (0, ""), (RESUME, "Resume"), (STOP, "Stop"), (AGAIN, "Download again"), (0, ""), (TO, "Add to queue"), (DEQUEUE, "Remove from queue"), (UP, "Move up in queue\tAlt+Up"), (DOWN, "Move down in queue\tAlt+Down"), (0, ""), (TORR, "Torrent"), (LIMIT, "Speed limit..."), (COPY, "Copy address"), (DELETE, "Delete\tDel"), (PROPS, "Properties")];
@@ -193,6 +193,11 @@ impl App {
         i.get().note = v.note(); self.eng.save(); self.pull(); for f in forms() { if window_text(f.hwnd()) == "Download complete" && f.text(13) == i.get().path().display().to_string() { f.set(15, &v.note()); f.ink(15, match v { scan::Verdict::Clean => Ink::Good, scan::Verdict::Failed(_) => Ink::Sub, _ => Ink::Bad }); } }
         if matches!(v, scan::Verdict::Threat | scan::Verdict::Removed) { let n = i.get().file.clone(); dialogs::say(if unsafe { IsWindowVisible(self.hwnd.get()) } != 0 { self.hwnd.get() } else { null_mut() }, "Virus scan", &if v == scan::Verdict::Removed { format!("A threat was found in \"{n}\", and the file was removed.") } else { format!("A threat was found in \"{n}\". Don't open it.") }); }
     }
+    /// The user dragged a finished file to another folder: the list follows it.
+    fn moved(&self, (i, was, now): drag::Move) {
+        { let mut d = i.get(); let (Some(to), Some(n)) = (now.parent(), now.file_name()) else { return }; if d.status != Status::Complete || d.path() != was { return; } d.folder = to.into(); d.file = n.to_string_lossy().into(); } self.eng.save(); self.pull();
+        let (was, now) = (was.display().to_string(), now.display().to_string()); for f in forms() { if window_text(f.hwnd()) == "Download complete" && f.text(13) == was { f.set(13, &now); } }
+    }
     fn queue_done(self: &Rc<Self>, q: String, a: After) { if a == After::Nothing || self.quitting.get() || !tools::countdown(a, &q) || self.quitting.get() { return; } self.eng.save(); if a == After::Exit { return self.quit(); } if std::env::var_os("PDM_OFFSCREEN").is_some() { *self.clip.borrow_mut() = format!("{a:?}"); return; } scan::power(a); }
 
     /// Shows or hides the small floating icon that links can be dropped on.
@@ -294,6 +299,7 @@ unsafe extern "system" fn main_proc(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> L
                 match n.code {
                     LVN_ITEMCHANGED | LVN_ODSTATECHANGED => a.enable(), NM_DBLCLK | NM_RETURN => if let Some(i) = a.selected().first() { let d = i.get().clone(); if n.code == NM_DBLCLK && d.status == Status::Complete { dialogs::open_file(h, &d); } else { a.window(i, true); } },
                     LVN_COLUMNCLICK => { let c = (*(l as *const NMLISTVIEW)).iSubItem; let (o, d) = a.sort.get(); let down = o == c && !d; a.sort.set((c, down)); let hd = send(a.list.get(), LVM_GETHEADER, 0, 0) as HWND; for i in 0..8 { let mut x: HDITEMW = zeroed(); x.mask = HDI_FORMAT; send(hd, HDM_GETITEMW, i, &mut x as *mut _ as isize); x.fmt = x.fmt & !(HDF_SORTUP | HDF_SORTDOWN) | if i as i32 == c { if down { HDF_SORTDOWN } else { HDF_SORTUP } } else { 0 }; send(hd, HDM_SETITEMW, i, &x as *const _ as isize); } a.pull(); }
+                    LVN_BEGINDRAG => dialogs::drag_out(h, &a.selected()),
                     LVN_KEYDOWN => { let k = (*(l as *const NMLVKEYDOWN)).wVKey; if k == VK_DELETE { a.command(DELETE); } else if k == b'A' as u16 && GetKeyState(VK_CONTROL as i32) < 0 { a.select(|_| true); } } _ => {}
                 } return 0;
             }
@@ -310,6 +316,7 @@ unsafe extern "system" fn main_proc(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> L
         ENDED => { a.ended(*Box::from_raw(l as *mut Arc<Item>)); return 0; }
         OFFER => { a.offer(*Box::from_raw(l as *mut Offer)); return 0; }
         DONE => { let (q, x) = *Box::from_raw(l as *mut (String, After)); a.queue_done(q, x); return 0; } SCANNED => { let (i, v) = *Box::from_raw(l as *mut (Arc<Item>, scan::Verdict)); a.scanned(i, v); return 0; }
+        MOVED => { a.moved(*Box::from_raw(l as *mut drag::Move)); return 0; }
         NEWS => { a.tell(*Box::from_raw(l as *mut update::News)); return 0; }
         REVEAL => { a.reveal(); return 0; } NEXT => { a.next(); return 0; } PULL => { a.pull(); return 0; }
         DROPPED => { let t = *Box::from_raw(l as *mut String); let u = urls(&t); if let Some(p) = t.strip_prefix('\u{1}') { for p in p.lines().filter(|p| p.to_ascii_lowercase().ends_with(".torrent")).take(50) { a.offer(Offer::Torrent(p.into())); } } else if u.iter().any(|u| bt::is_magnet(u)) { for u in u { a.offer(if bt::is_magnet(&u) { Offer::Torrent(u) } else { Offer::File(Data { url: u, ..Default::default() }) }); } } else if u.len() > 1 { a.offer(Offer::Links(u.iter().map(|u| grab::Link::new(u, "", "")).collect(), Data::default())); } else if let Some(u) = u.into_iter().next() { a.offer(Offer::File(Data { url: u, ..Default::default() })); } return 0; }
@@ -327,11 +334,11 @@ unsafe impl Sync for DropTarget {}
 static DROP_TABLE: DropTable = DropTable { query: drop_query, add: drop_ref, release: drop_ref, enter: drop_enter, over: drop_over, leave: drop_leave, drop: drop_drop }; static DROP: DropTarget = DropTarget { table: &DROP_TABLE };   // one object for the life of the program
 unsafe extern "system" fn drop_query(me: *mut c_void, i: *const GUID, out: *mut *mut c_void) -> Hr { let g = &*i; let std = g.data2 == 0 && g.data3 == 0 && g.data4 == [0xC0, 0, 0, 0, 0, 0, 0, 0x46]; if std && (g.data1 == 0 || g.data1 == 0x122) { *out = me; 0 } else { *out = null_mut(); E_NOINTERFACE } }
 unsafe extern "system" fn drop_ref(_: *mut c_void) -> u32 { 1 }
-unsafe extern "system" fn drop_enter(_: *mut c_void, _: *mut c_void, _: u32, _: POINTL, e: *mut u32) -> Hr { *e &= DROPEFFECT_COPY | DROPEFFECT_LINK; if *e & DROPEFFECT_COPY != 0 { *e = DROPEFFECT_COPY; } if let Some(a) = app() { a.m_over(*e != 0); } 0 }
-unsafe extern "system" fn drop_over(_: *mut c_void, _: u32, _: POINTL, e: *mut u32) -> Hr { *e &= DROPEFFECT_COPY | DROPEFFECT_LINK; if *e & DROPEFFECT_COPY != 0 { *e = DROPEFFECT_COPY; } 0 }
+unsafe extern "system" fn drop_enter(_: *mut c_void, _: *mut c_void, _: u32, _: POINTL, e: *mut u32) -> Hr { drop_over(null_mut(), 0, POINTL { x: 0, y: 0 }, e); if let Some(a) = app() { a.m_over(*e != 0); } 0 }
+unsafe extern "system" fn drop_over(_: *mut c_void, _: u32, _: POINTL, e: *mut u32) -> Hr { *e &= if drag::busy() { 0 } else { DROPEFFECT_COPY | DROPEFFECT_LINK }; if *e & DROPEFFECT_COPY != 0 { *e = DROPEFFECT_COPY; } 0 }
 unsafe extern "system" fn drop_leave(_: *mut c_void) -> Hr { if let Some(a) = app() { a.m_over(false); } 0 }
 unsafe extern "system" fn drop_drop(_: *mut c_void, data: *mut c_void, _: u32, _: POINTL, e: *mut u32) -> Hr {
-    let get: unsafe extern "system" fn(*mut c_void, *const FORMATETC, *mut STGMEDIUM) -> Hr = std::mem::transmute(*(*(data as *const *const usize)).add(3)); let f = FORMATETC { cfFormat: 13, ptd: null_mut(), dwAspect: DVASPECT_CONTENT, lindex: -1, tymed: TYMED_HGLOBAL as u32 }; let mut m: STGMEDIUM = zeroed();
+    if drag::busy() { *e = 0; return 0; } let get: unsafe extern "system" fn(*mut c_void, *const FORMATETC, *mut STGMEDIUM) -> Hr = std::mem::transmute(*(*(data as *const *const usize)).add(3)); let f = FORMATETC { cfFormat: 13, ptd: null_mut(), dwAspect: DVASPECT_CONTENT, lindex: -1, tymed: TYMED_HGLOBAL as u32 }; let mut m: STGMEDIUM = zeroed();
     if get(data, &f, &mut m) == 0 { let g = m.u.hGlobal; let p = GlobalLock(g) as *const u16; if !p.is_null() { let t = from_w(std::slice::from_raw_parts(p, GlobalSize(g) / 2)); GlobalUnlock(g); let b = Box::into_raw(Box::new(t)); PostMessageW(hwnd(), DROPPED, 0, b as isize); } ReleaseStgMedium(&mut m); } else { let f = FORMATETC { cfFormat: 15, ..f }; if get(data, &f, &mut m) == 0 { let h = m.u.hGlobal as HDROP; let mut t = String::from("\u{1}"); for i in 0..DragQueryFileW(h, u32::MAX, null_mut(), 0) { let mut b = [0u16; 2048]; DragQueryFileW(h, i, b.as_mut_ptr(), 2048); t += &from_w(&b); t.push('\n'); } ReleaseStgMedium(&mut m); let b = Box::into_raw(Box::new(t)); PostMessageW(hwnd(), DROPPED, 0, b as isize); } } drop_leave(null_mut()); drop_over(null_mut(), 0, POINTL { x: 0, y: 0 }, e)
 }
 fn register_drop(h: HWND) { unsafe { RegisterDragDrop(h, &DROP as *const DropTarget as *mut c_void); } }

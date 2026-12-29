@@ -42,6 +42,7 @@ Fast downloads, videos and torrents for Windows, in one small program with a cla
 - Themes for both: Light, Dark, AMOLED (pure black), Mocha, Cappuccino, Midnight, Forest, Plum and Rose, or match Windows.
 - Starts with Windows if you like: hidden in the tray, minimized on the taskbar, or with its window open.
 - Updates itself: PDM looks for a new version once a day and asks before installing it. Downloads pause for a moment and then carry on.
+- Drag finished files from the list or from the finished window into a folder or another program, such as a browser or a chat. They are copied; hold Shift to move them, and PDM's list follows.
 - Virus scan of finished files with Windows Defender or your own scanner. It can be turned off in Options, More.
 - Site logins (encrypted for your Windows account), proxy, sounds, tray icon, and a floating drop target for links.
 
