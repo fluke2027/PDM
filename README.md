@@ -18,10 +18,12 @@ Fast downloads, videos and torrents for Windows, in one small program with a cla
 - Batch downloads (`episode*.mkv`), a site grabber, and import and export of lists, including `.ef2` files.
 
 **Torrents**
-- `.torrent` files and magnet links: add them from the menu, by dragging, from the clipboard or from the browser. Choose which files you want, also after the download has started.
+- `.torrent` files and magnet links: add them from the menu, by dragging, from the clipboard or from the browser. Choose which files or whole folders you want, also after the download has started.
+- Select a torrent in the list and its files open below it, with how far each one is. Tick a file or a folder there and PDM follows at once.
 - Download in sequential order, or get the first and last pieces first, to watch a video while it is still coming in.
 - Finds people through trackers, DHT and each other. Every piece is checked, and people who send bad data are dropped.
 - Shares finished torrents until a ratio you choose, with an upload limit. Sharing can be turned off.
+- Sorted into groups in the sidebar: downloading, seeding, paused, active, inactive, completed and failed.
 
 ![A torrent downloading](docs/torrent-progress.png)
 
@@ -46,6 +48,7 @@ Fast downloads, videos and torrents for Windows, in one small program with a cla
 - Virus scan of finished files with Windows Defender or your own scanner. It can be turned off in Options, More.
 - Asks for the name and password when a server wants a login, and can remember them for that site (encrypted for your Windows account).
 - Shows how far a download is on the taskbar icon: yellow when paused, red when it failed.
+- The arrow in a download window's title bar hides it in the tray while the download goes on. The green arrow icon there brings it back.
 - Proxy, sounds, tray icon, and a floating drop target for links.
 
 ## Install

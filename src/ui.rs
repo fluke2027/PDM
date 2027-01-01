@@ -1,7 +1,7 @@
 //! Theme, drawing helpers, icons, and the small form toolkit the windows are built with.
 use crate::sys::{from_w, w};
 use std::{cell::{Cell, OnceCell, RefCell}, collections::HashMap, ffi::c_void, mem::zeroed, ptr::{null, null_mut}, rc::{Rc, Weak}, sync::atomic::{AtomicI32, Ordering::Relaxed}};
-use windows_sys::{core::GUID, Win32::{Foundation::*, Graphics::{Dwm::DwmSetWindowAttribute, Gdi::*, GdiPlus::*}, Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL}, System::{Com::{CoCreateInstance, CLSCTX_INPROC_SERVER}, LibraryLoader::*, Registry::*}, UI::{Controls::*, HiDpi::GetDpiForSystem, Input::KeyboardAndMouse::*, Shell::*, WindowsAndMessaging::*}}};
+use windows_sys::{core::GUID, Win32::{Foundation::*, Graphics::{Dwm::{DwmGetWindowAttribute, DwmSetWindowAttribute}, Gdi::*, GdiPlus::*}, Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL}, System::{Com::{CoCreateInstance, CLSCTX_INPROC_SERVER}, LibraryLoader::*, Registry::*}, UI::{Controls::*, HiDpi::GetDpiForSystem, Input::KeyboardAndMouse::*, Shell::*, WindowsAndMessaging::*}}};
 
 const SS_NOPREFIX: u32 = 0x80; const SS_CENTERIMAGE: u32 = 0x200; const SS_ENDELLIPSIS: u32 = 0x4000; const SS_OWNERDRAW: u32 = 0xD;
 
@@ -138,13 +138,14 @@ fn draw_glyph(g: &Pen32, n: &str, k: u32) {
     let l = |p: &[(f32, f32)]| g.lines(k, p); let dot = |x: f32, y: f32, d: f32| g.solid(Pen32::argb(k), |b| unsafe { GdipFillEllipse(g.g, b, x - d / 2.0, y - d / 2.0, d, d); }); let arc = |x: f32, y: f32, d: f32, a: f32, w: f32| g.pen(k, |q| unsafe { GdipDrawArc(g.g, q, x, y, d, d, a, w); });
     let square = |x: f32, y: f32, x1: f32, y1: f32| l(&[(x, y), (x1, y), (x1, y1), (x, y1), (x, y), (x1, y)]); let page = || l(&[(19.0, 4.0), (7.0, 4.0), (7.0, 28.0), (25.0, 28.0), (25.0, 10.0), (19.0, 4.0), (19.0, 10.0), (25.0, 10.0)]);
     match n {
-        "menu" => for y in [9.0, 16.0, 23.0] { l(&[(5.0, y), (27.0, y)]); }, "side" => { square(4.0, 6.0, 28.0, 26.0); l(&[(12.0, 6.0), (12.0, 26.0)]); } "plus" => { l(&[(16.0, 6.0), (16.0, 26.0)]); l(&[(6.0, 16.0), (26.0, 16.0)]); } "down" => l(&[(8.0, 12.5), (16.0, 20.5), (24.0, 12.5)]),
+        "menu" => for y in [9.0, 16.0, 23.0] { l(&[(5.0, y), (27.0, y)]); }, "side" => { square(4.0, 6.0, 28.0, 26.0); l(&[(12.0, 6.0), (12.0, 26.0)]); } "plus" => { l(&[(16.0, 6.0), (16.0, 26.0)]); l(&[(6.0, 16.0), (26.0, 16.0)]); } "down" => l(&[(8.0, 12.5), (16.0, 20.5), (24.0, 12.5)]), "right" => l(&[(12.5, 8.0), (20.5, 16.0), (12.5, 24.0)]),
         "search" => { g.ring(k, 5.0, 5.0, 16.0); l(&[(19.0, 19.0), (27.0, 27.0)]); } "x" => { l(&[(8.0, 8.0), (24.0, 24.0)]); l(&[(24.0, 8.0), (8.0, 24.0)]); } "more" => for y in [7.0, 16.0, 25.0] { dot(16.0, y, 4.6); }, "pause" => for x in [11.0, 21.0] { g.boxed(Pen32::argb(k), x - 2.2, 7.0, 4.4, 18.0); }
         "play" => { let q = [(11.0, 7.0), (25.0, 16.0), (11.0, 25.0), (11.0, 7.0), (25.0, 16.0)]; g.poly(k, &q[..3]); l(&q); } "check" => l(&[(6.0, 17.0), (13.0, 24.0), (26.0, 9.0)]), "alert" => { g.ring(k, 4.0, 4.0, 24.0); l(&[(16.0, 10.0), (16.0, 17.0)]); dot(16.0, 22.0, 3.4); }
         "open" => { l(&[(14.0, 7.0), (6.0, 7.0), (6.0, 26.0), (25.0, 26.0), (25.0, 18.0)]); l(&[(19.0, 5.0), (27.0, 5.0), (27.0, 13.0)]); l(&[(27.0, 5.0), (15.0, 17.0)]); } "folder" => l(&[(4.0, 25.0), (4.0, 7.0), (12.0, 7.0), (15.0, 11.0), (28.0, 11.0), (28.0, 25.0), (4.0, 25.0), (4.0, 7.0)]),
         "bin" => { l(&[(5.0, 9.0), (27.0, 9.0)]); l(&[(12.0, 9.0), (12.0, 5.0), (20.0, 5.0), (20.0, 9.0)]); l(&[(8.0, 9.0), (9.5, 27.0), (22.5, 27.0), (24.0, 9.0)]); } "broom" => { l(&[(5.0, 9.0), (21.0, 9.0)]); l(&[(5.0, 16.0), (15.0, 16.0)]); l(&[(5.0, 23.0), (12.0, 23.0)]); l(&[(17.0, 21.0), (21.0, 25.0), (28.0, 16.0)]); }
         "clock" => { g.ring(k, 4.0, 4.0, 24.0); l(&[(16.0, 9.0), (16.0, 16.0), (21.0, 19.0)]); } "sliders" => for (y, x) in [(8.0, 20.0), (16.0, 11.0), (24.0, 20.0)] { l(&[(4.0, y), (x - 3.0, y)]); l(&[(x + 3.0, y), (28.0, y)]); g.ring(k, x - 3.0, y - 3.0, 6.0); }, "stop" => { g.boxed(Pen32::argb(k), 8.0, 8.0, 16.0, 16.0); square(8.0, 8.0, 24.0, 24.0); }
         "sort" => { l(&[(5.0, 8.0), (27.0, 8.0)]); l(&[(5.0, 16.0), (20.0, 16.0)]); l(&[(5.0, 24.0), (13.0, 24.0)]); } "queue" => { l(&[(5.0, 8.0), (27.0, 8.0)]); l(&[(5.0, 16.0), (15.0, 16.0)]); l(&[(5.0, 24.0), (15.0, 24.0)]); l(&[(20.0, 14.5), (27.5, 19.5), (20.0, 24.5), (20.0, 14.5), (27.5, 19.5)]); }
+        "up" => { l(&[(16.0, 19.0), (16.0, 5.0)]); l(&[(10.0, 10.5), (16.0, 4.5), (22.0, 10.5)]); l(&[(4.0, 19.0), (4.0, 27.0), (28.0, 27.0), (28.0, 19.0)]); }
         "all" => { l(&[(16.0, 4.0), (16.0, 18.0)]); l(&[(10.0, 12.5), (16.0, 18.5), (22.0, 12.5)]); l(&[(4.0, 19.0), (4.0, 27.0), (28.0, 27.0), (28.0, 19.0)]); }
         "Compressed" => { square(6.0, 4.0, 26.0, 28.0); for y in [5.0, 11.0] { l(&[(16.0, y), (17.8, y)]); l(&[(14.2, y + 3.0), (16.0, y + 3.0)]); } square(13.0, 18.0, 19.0, 23.0); } "Documents" => { page(); l(&[(11.5, 16.0), (20.5, 16.0)]); l(&[(11.5, 22.0), (20.5, 22.0)]); }
         "Music" => { g.ring(k, 5.0, 20.0, 7.0); g.ring(k, 19.0, 17.0, 7.0); l(&[(12.0, 23.0), (12.0, 7.5), (26.0, 4.5), (26.0, 20.5)]); l(&[(12.0, 12.5), (26.0, 9.5)]); } "Programs" => { square(4.0, 6.0, 28.0, 26.0); l(&[(4.0, 12.0), (28.0, 12.0)]); l(&[(9.0, 16.5), (12.5, 19.0), (9.0, 21.5)]); l(&[(16.0, 21.5), (21.0, 21.5)]); }
@@ -165,7 +166,9 @@ pub fn file_icon(file: &str, big: bool) -> HICON {
 }
 
 // ---- lists ------------------------------------------------------------------------------------
-pub trait Rows { fn cell(&self, r: usize, c: usize) -> String; fn color(&self, _r: usize, _c: usize) -> u32 { pal().text } fn icon(&self, _r: usize) -> HICON { null_mut() } fn progress(&self, _r: usize, _c: usize) -> Option<f64> { None } /** Whether the row has a tick box, and if it is ticked. */ fn tick(&self, _r: usize) -> Option<bool> { None } }
+pub trait Rows { fn cell(&self, r: usize, c: usize) -> String; fn color(&self, _r: usize, _c: usize) -> u32 { pal().text } fn icon(&self, _r: usize) -> HICON { null_mut() } fn progress(&self, _r: usize, _c: usize) -> Option<f64> { None } /** Whether the row has a tick box, and if it is ticked. */ fn tick(&self, _r: usize) -> Option<bool> { None } /** A tick box that stands for several things, of which only some are ticked. */ fn mixed(&self, _r: usize) -> bool { false } /** For a list with folders: how far in the row is, and for a folder whether it is open. */ fn deep(&self, _r: usize) -> Option<(usize, Option<bool>)> { None } }
+/// How much further in every folder level is, which is also the room for its arrow.
+pub const INDENT: i32 = 18;
 pub fn send(h: HWND, m: u32, wp: usize, l: isize) -> isize { unsafe { SendMessageW(h, m, wp, l) } }
 pub fn make_list(parent: HWND, id: i32, cols: &[(&str, i32, bool)], single: bool, nosort: bool) -> HWND {
     unsafe {
@@ -221,7 +224,8 @@ fn draw_row(h: HWND, dc: HDC, row: usize, src: &dyn Rows) {
     let p = pal(); let sel = send(h, LVM_GETITEMSTATE, row, LVIS_SELECTED as isize) != 0; let hd = send(h, LVM_GETHEADER, 0, 0) as HWND; let n = send(hd, HDM_GETITEMCOUNT, 0, 0); let back = if sel { p.sel } else { p.field };
     for c in 0..n as usize {
         let mut r = rect(LVIR_BOUNDS as i32, c as i32, 0, 0); if send(h, LVM_GETSUBITEMRECT, row, &mut r as *mut _ as isize) == 0 { continue; } if c == 0 && n > 1 { r.right = r.left + send(h, LVM_GETCOLUMNWIDTH, 0, 0) as i32; } fill(dc, r, back); let mut t = grow(r, -s(6), 0);
-        if c == 0 { if let Some(on) = src.tick(row) { let z = s(16); let y = r.top + (r.bottom - r.top - z) / 2; tick_box(dc, rect(t.left, y, t.left + z, y + z), on); t.left += z + s(7); } let i = src.icon(row); if !i.is_null() { let z = s(16); unsafe { DrawIconEx(dc, t.left, r.top + (r.bottom - r.top - z) / 2, i, z, z, 0, null_mut(), DI_NORMAL); } t.left += z + s(6); } }
+        if c == 0 { if let Some((n, open)) = src.deep(row) { t.left += s(INDENT) * n as i32; if let Some(o) = open { let z = s(14); glyph(dc, if o { "down" } else { "right" }, t.left - s(1), r.top + (r.bottom - r.top - z) / 2, z, p.sub); } t.left += s(INDENT); }
+            if let Some(on) = src.tick(row) { let z = s(16); let y = r.top + (r.bottom - r.top - z) / 2; let b = rect(t.left, y, t.left + z, y + z); tick_box(dc, b, on); if src.mixed(row) { fill(dc, grow(b, -s(4), -s(4)), p.accent); } t.left += z + s(7); } let i = src.icon(row); if !i.is_null() { let z = s(16); unsafe { DrawIconEx(dc, t.left, r.top + (r.bottom - r.top - z) / 2, i, z, z, 0, null_mut(), DI_NORMAL); } t.left += z + s(6); } }
         if let Some(f) = src.progress(row, c) { let k = s(3); let b = rect(t.left, r.bottom - k - 2, t.right, r.bottom - 2); fill(dc, b, p.line); span(dc, b, b.left as f64, b.left as f64 + (b.right - b.left) as f64 * f.clamp(0.0, 1.0), p.accent, p.line); t.bottom -= k; }
         let mut i: HDITEMW = unsafe { zeroed() }; i.mask = HDI_FORMAT; send(hd, HDM_GETITEMW, c, &mut i as *mut _ as isize); text(dc, &src.cell(row, c), t, src.color(row, c), Face::Normal, LINE | if i.fmt & HDF_RIGHT != 0 { DT_RIGHT } else { 0 });
     }
@@ -251,6 +255,38 @@ pub fn task_shown(h: HWND) -> (Task, u64) { TASKS.with_borrow(|v| v.iter().find(
 /// A window's taskbar icon is new, so it shows nothing yet. True if that is what the message says.
 pub fn task_new(h: HWND, m: u32) -> bool { if m == 0 || m != TASK_NEW.with(|t| *t) { return false; } TASKS.with_borrow_mut(|v| v.retain(|x| x.0 != h as usize)); true }
 
+// ---- a button of our own in the title bar -----------------------------------------------------
+/// Draws something `px` pixels wide and high on a clear picture, and hands the picture over.
+fn picture(wd: i32, h: i32, back: u32, px: i32, draw: impl FnOnce(&Pen32), take: impl FnOnce(*mut GpBitmap)) {
+    unsafe { let (mut b, mut g) = (null_mut(), null_mut()); if GdipCreateBitmapFromScan0(wd, h, 0, 0x000E_200B, null(), &mut b) != 0 { return; } if GdipGetImageGraphicsContext(b as *mut GpImage, &mut g) == 0 { GdipGraphicsClear(g, back); draw(&Pen32::new(g, (wd - px) / 2, (h - px) / 2, px)); GdipDeleteGraphics(g); take(b); } GdipDisposeImage(b as *mut GpImage); }
+}
+fn draw_arrow(q: &Pen32, c: u32) { q.lines(c, &[(5.0, 16.0), (19.0, 16.0)]); let head = [(19.0, 10.0), (27.0, 16.0), (19.0, 22.0), (19.0, 10.0)]; q.poly(c, &head); q.lines(c, &head); }
+/// The tray icon that stands for hidden download windows. Readable on a light and on a dark taskbar.
+pub fn arrow_icon() -> HICON {
+    thread_local! { static ICON: Cell<HICON> = const { Cell::new(null_mut()) }; } if ICON.get().is_null() { let n = unsafe { GetSystemMetrics(SM_CXSMICON) }; picture(n, n, 0, n, |q| { q.solid(Pen32::argb(c(0x1F8F52)), |b| unsafe { GdipFillEllipse(q.g, b, 0.5, 0.5, 31.0, 31.0); }); draw_arrow(q, 0xffffff); }, |b| unsafe { let mut i = null_mut(); if GdipCreateHICONFromBitmap(b, &mut i) == 0 { ICON.set(i); } }); } ICON.get()
+}
+const HOT: isize = 1; const DOWN: isize = 2; const HIDE_MENU: u32 = 0x100;   // the button keeps its command, times 16, and these in its window data
+/// Where the button belongs: beside the ones Windows draws, and as large as them.
+fn arrow_spot(h: HWND) -> RECT {
+    unsafe { let (mut r, mut b): (RECT, RECT) = (zeroed(), zeroed()); GetWindowRect(h, &mut r); let wd = r.right - r.left; if DwmGetWindowAttribute(h, 5, &mut b as *mut _ as *mut c_void, 16) != 0 || b.right - b.left < 30 || b.right > wd { let e = GetSystemMetrics(SM_CXSIZEFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER); b = rect(wd - e - 3 * s(46), 1, wd - e, e + GetSystemMetrics(SM_CYCAPTION)); }
+        let z = (b.right - b.left) / 3; rect(r.left + b.left - z, r.top + b.top, r.left + b.left, r.top + b.bottom) }
+}
+fn arrow_paint(a: HWND, r: RECT) {
+    let p = pal(); let st = unsafe { GetWindowLongPtrW(a, GWLP_USERDATA) }; let veil = if st & DOWN != 0 { 0x2a } else if st & HOT != 0 { 0x18 } else { 1 }; let back = (veil as u32) << 24 | if p.dark { 0xff_ffff } else { 0 }; let (wd, h) = (r.right - r.left, r.bottom - r.top);   // never quite clear, or clicks would fall through
+    picture(wd, h, back, s(18), |q| draw_arrow(q, p.good), |b| unsafe { let mut m = null_mut(); if GdipCreateHBITMAPFromBitmap(b, &mut m, 0) != 0 { return; } let dc = CreateCompatibleDC(null_mut()); let o = SelectObject(dc, m); let f = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 }; UpdateLayeredWindow(a, null_mut(), &POINT { x: r.left, y: r.top }, &SIZE { cx: wd, cy: h }, dc, &POINT { x: 0, y: 0 }, 0, &f, ULW_ALPHA); SelectObject(dc, o); DeleteDC(dc); DeleteObject(m); });
+}
+unsafe extern "system" fn arrow_proc(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> LRESULT {
+    let st = GetWindowLongPtrW(h, GWLP_USERDATA); let set = |n: isize| if n != st { SetWindowLongPtrW(h, GWLP_USERDATA, n); let mut r = zeroed(); GetWindowRect(h, &mut r); arrow_paint(h, r); }; let inside = || { let (x, y, r) = ((l & 0xffff) as i16 as i32, (l >> 16 & 0xffff) as i16 as i32, client(h)); x >= 0 && y >= 0 && x < r.right && y < r.bottom };
+    match m {
+        WM_MOUSEACTIVATE => return MA_NOACTIVATE as isize,
+        WM_MOUSEMOVE => { let mut t = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 }; TrackMouseEvent(&mut t); let held = GetCapture() == h; set(st & !(HOT | DOWN) | if !inside() { 0 } else if held { HOT | DOWN } else { HOT }); return 0; }
+        WM_MOUSELEAVE => { set(st & !(HOT | DOWN)); return 0; }
+        WM_LBUTTONDOWN => { SetCapture(h); set(st | HOT | DOWN); return 0; }
+        WM_LBUTTONUP => { let held = GetCapture() == h; ReleaseCapture(); set(st & !(HOT | DOWN)); let o = GetWindow(h, GW_OWNER); if held && inside() && IsWindowEnabled(o) != 0 { PostMessageW(o, WM_COMMAND, (st >> 4) as usize, 0); } return 0; }
+        _ => {}
+    } DefWindowProcW(h, m, wp, l)
+}
+
 // ---- forms ------------------------------------------------------------------------------------
 /// What a window does. All state sits in cells, because Windows can call back in at any time.
 pub trait Handler {
@@ -270,7 +306,7 @@ pub trait Handler {
 impl Ink { fn color(self) -> u32 { let p = pal(); match self { Ink::Text => p.text, Ink::Sub => p.sub, Ink::Accent => p.accent, Ink::Good => p.good, Ink::Bad => p.bad } } }
 #[derive(Clone, Copy, PartialEq)] enum Kind { Label(Ink), Field, Plain, Button, Check, Tab, Combo, List, Draw }
 struct Control { h: HWND, id: i32, kind: Kind, page: i32 }
-pub struct Form { hwnd: Cell<HWND>, /** The window that takes no clicks while this one is open. */ locks: Cell<HWND>, me: OnceCell<Weak<Form>>, act: OnceCell<Box<dyn Handler>>, all: RefCell<Vec<Control>>, page: Cell<i32>, adding: Cell<i32>, main: Cell<i32>, pub result: Cell<i32>, tabs: RefCell<Vec<String>> }
+pub struct Form { hwnd: Cell<HWND>, /** The window that takes no clicks while this one is open. */ locks: Cell<HWND>, /** The arrow in the title bar. */ arrow: Cell<HWND>, me: OnceCell<Weak<Form>>, act: OnceCell<Box<dyn Handler>>, all: RefCell<Vec<Control>>, page: Cell<i32>, adding: Cell<i32>, main: Cell<i32>, pub result: Cell<i32>, tabs: RefCell<Vec<String>> }
 pub const PULLED: u32 = 0x700; pub const OK: i32 = 1; pub const CANCEL: i32 = 2; const TAB0: i32 = 9000;
 
 pub fn forms() -> Vec<Rc<Form>> { FORMS.with_borrow_mut(|v| { v.retain(|f| f.strong_count() > 0); v.iter().filter_map(|f| f.upgrade()).filter(|f| !f.hwnd().is_null()).collect() }) }
@@ -279,7 +315,7 @@ impl Form {
     /// Creates a hidden window; `size` is the inside, in unscaled units.
     pub fn new(owner: HWND, title: &str, size: (i32, i32), sizable: bool, taskbar: bool) -> Rc<Form> {
         unsafe {
-            let f = Rc::new(Form { hwnd: Cell::new(null_mut()), locks: Cell::new(null_mut()), me: OnceCell::new(), act: OnceCell::new(), all: RefCell::default(), page: Cell::new(0), adding: Cell::new(-1), main: Cell::new(OK), result: Cell::new(CANCEL), tabs: RefCell::default() }); let _ = f.me.set(Rc::downgrade(&f));
+            let f = Rc::new(Form { hwnd: Cell::new(null_mut()), locks: Cell::new(null_mut()), arrow: Cell::new(null_mut()), me: OnceCell::new(), act: OnceCell::new(), all: RefCell::default(), page: Cell::new(0), adding: Cell::new(-1), main: Cell::new(OK), result: Cell::new(CANCEL), tabs: RefCell::default() }); let _ = f.me.set(Rc::downgrade(&f));
             let st = WS_CAPTION | WS_SYSMENU | WS_POPUP | WS_CLIPCHILDREN | if taskbar { WS_MINIMIZEBOX } else { 0 } | if sizable { WS_THICKFRAME | WS_MAXIMIZEBOX } else { 0 }; let ex = WS_EX_CONTROLPARENT | if taskbar { WS_EX_APPWINDOW } else if !sizable { WS_EX_DLGMODALFRAME } else { 0 };
             let mut r = rect(0, 0, s(size.0), s(size.1)); AdjustWindowRectEx(&mut r, st, 0, ex);
             let h = CreateWindowExW(ex, w("PDMForm").as_ptr(), w(title).as_ptr(), st, 0, 0, r.right - r.left, r.bottom - r.top, owner, null_mut(), module(), Rc::into_raw(f.clone()) as *const c_void); f.hwnd.set(h);
@@ -287,6 +323,33 @@ impl Form {
         }
     }
     pub fn hwnd(&self) -> HWND { self.hwnd.get() }
+    /// Puts an arrow beside the title bar's own buttons. It gives the command `id`, and so does a line in the title bar's menu, for the keyboard.
+    /// Windows draws the title bar itself, so the arrow is a small see-through window that stays on top of it.
+    pub fn arrow(&self, id: i32, name: &str, tip: &str) {
+        unsafe {
+            let o = self.hwnd(); let n = w("PDMArrow"); let mut k: WNDCLASSW = zeroed(); k.lpfnWndProc = Some(arrow_proc); k.hInstance = module(); k.lpszClassName = n.as_ptr(); k.hCursor = LoadCursorW(null_mut(), IDC_ARROW); RegisterClassW(&k);
+            let a = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, n.as_ptr(), w(name).as_ptr(), WS_POPUP, 0, 0, 0, 0, o, null_mut(), module(), null()); if a.is_null() { return; } SetWindowLongPtrW(a, GWLP_USERDATA, (id as isize) << 4); self.arrow.set(a);
+            let m = GetSystemMenu(o, 0); InsertMenuW(m, (GetMenuItemCount(m) - 2).max(0) as u32, MF_BYPOSITION | MF_STRING, HIDE_MENU as usize, w(name).as_ptr());
+            let t = CreateWindowExW(WS_EX_TOPMOST, w("tooltips_class32").as_ptr(), null(), WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX, 0, 0, 0, 0, a, null_mut(), module(), null()); let mut x = w(tip); let mut i: TTTOOLINFOW = zeroed(); i.cbSize = size_of::<TTTOOLINFOW>() as u32; i.uFlags = TTF_IDISHWND | TTF_SUBCLASS; i.hwnd = a; i.uId = a as usize; i.lpszText = x.as_mut_ptr(); send(t, TTM_ADDTOOLW, 0, &i as *const _ as isize); theme(t, "DarkMode_Explorer", "Explorer");
+        }
+    }
+    pub fn arrow_window(&self) -> HWND { self.arrow.get() }
+    /// Keeps the arrow in its place, and out of sight together with the window.
+    fn arrow_follow(&self, paint: bool) {
+        let (h, a) = (self.hwnd(), self.arrow.get()); if a.is_null() || h.is_null() { return; }
+        unsafe {
+            if IsWindowVisible(h) == 0 || IsIconic(h) != 0 { if IsWindowVisible(a) != 0 { ShowWindow(a, SW_HIDE); } return; }
+            let mut was: RECT = zeroed(); GetWindowRect(a, &mut was); let r = arrow_spot(h); if paint || was.right - was.left != r.right - r.left || was.bottom - was.top != r.bottom - r.top { arrow_paint(a, r); } else if was.left != r.left || was.top != r.top { SetWindowPos(a, null_mut(), r.left, r.top, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER); }
+            if IsWindowVisible(a) == 0 { ShowWindow(a, SW_SHOWNOACTIVATE); }
+        }
+    }
+    /// A title with the middle left out if it would run under the arrow. The taskbar and the tray get all of it.
+    pub fn title(&self, t: &str) {
+        let h = self.hwnd(); let mut t = t.to_string(); if !self.arrow.get().is_null() && unsafe { IsWindowVisible(h) != 0 && IsIconic(h) == 0 } {
+            let mut r: RECT = unsafe { zeroed() }; unsafe { GetWindowRect(h, &mut r); } let room = arrow_spot(h).left - r.left - s(46); if text_width(&t, Face::Normal) > room { let v: Vec<char> = t.chars().collect(); let end: String = v[v.len().saturating_sub(7)..].iter().collect(); let (mut a, mut b) = (0, v.len().saturating_sub(7)); while a < b { let k = (a + b).div_ceil(2); let x: String = v[..k].iter().collect::<String>() + "..." + &end; if text_width(&x, Face::Normal) <= room { a = k; } else { b = k - 1; } } t = v[..a].iter().collect::<String>().trim_end().to_string() + "..." + &end; }
+        }
+        if window_text(h) != t { unsafe { SetWindowTextW(h, w(&t).as_ptr()); } }
+    }
     pub fn handler(&self, h: impl Handler + 'static) { let _ = self.act.set(Box::new(h)); }
     pub fn main_button(&self, id: i32) { self.main.set(id); }
     fn put(&self, class: &str, t: &str, st: u32, id: i32, kind: Kind, r: (i32, i32, i32, i32)) -> HWND {
@@ -351,7 +414,7 @@ impl Form {
     }
     pub fn skin(&self) {
         let h = self.hwnd(); if h.is_null() { return; } title_bar(h); let v: Vec<(HWND, Kind)> = self.all.borrow().iter().map(|c| (c.h, c.kind)).collect();
-        for (h, k) in v { match k { Kind::Combo => theme(h, "DarkMode_CFD", "CFD"), Kind::List => skin_list(h), _ => {} } } unsafe { RedrawWindow(h, null(), null_mut(), RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_FRAME); }
+        for (h, k) in v { match k { Kind::Combo => theme(h, "DarkMode_CFD", "CFD"), Kind::List => skin_list(h), _ => {} } } unsafe { RedrawWindow(h, null(), null_mut(), RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_FRAME); } self.arrow_follow(true);
     }
     fn paint(&self, dc: HDC) {
         let p = pal(); fill(dc, client(self.hwnd()), p.bg); if !self.tabs.borrow().is_empty() { let r = client(self.hwnd()); fill(dc, rect(0, s(35), r.right, s(35) + 1), p.line); }
@@ -405,7 +468,9 @@ unsafe extern "system" fn form_proc(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> L
         WM_COMMAND => { let (id, code) = ((wp & 0xffff) as i32, (wp >> 16 & 0xffff) as u32); if id >= TAB0 && code == BN_CLICKED { f.show_page(id - TAB0); } if l != 0 && matches!(kind(l as HWND), Some((Kind::Field, _))) && matches!(code, EN_SETFOCUS | EN_KILLFOCUS) { InvalidateRect(h, null(), 0); }
             if let Some(a) = act { a.command(&f, id, code); } if id == CANCEL && code == BN_CLICKED && !f.hwnd().is_null() { f.destroy(); } return 0; }
         DM_GETDEFID => return (f.main.get() as u32 | DC_HASDEFID << 16) as isize,
-        WM_TIMER => { if let Some(a) = act { if wp == 2 { a.frame(&f); } else { a.tick(&f); } } return 0; }
+        WM_TIMER => { if let Some(a) = act { if wp == 2 { a.frame(&f); } else { f.arrow_follow(false); a.tick(&f); } } return 0; }
+        WM_WINDOWPOSCHANGED => { let r = DefWindowProcW(h, m, wp, l); f.arrow_follow(false); return r; }
+        WM_SYSCOMMAND if wp as u32 & 0xfff0 == HIDE_MENU && !f.arrow.get().is_null() => { PostMessageW(h, WM_COMMAND, (GetWindowLongPtrW(f.arrow.get(), GWLP_USERDATA) >> 4) as usize, 0); return 0; }
         WM_SIZE => { if wp != SIZE_MINIMIZED as usize { if let Some(a) = act { a.resized(&f, (l & 0xffff) as i32, (l >> 16 & 0xffff) as i32); } InvalidateRect(h, null(), 0); } }
         WM_GETMINMAXINFO => { if let Some(a) = act { a.min_max(&f, &mut *(l as *mut MINMAXINFO)); return 0; } }
         WM_CLOSE => { f.destroy(); return 0; }

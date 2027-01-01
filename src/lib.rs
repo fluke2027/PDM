@@ -20,6 +20,7 @@ pub mod swarm;
 pub mod sys;
 pub mod tools;
 pub mod torrent;
+pub mod tree;
 pub mod tube;
 pub mod ui;
 pub mod update;

@@ -19,7 +19,7 @@ fn at(r: RECT) -> [i32; 4] { [r.left, r.top, r.right, r.bottom] }
 fn zero() -> RECT { rect(0, 0, 0, 0) }
 fn has(r: &RECT, x: i32, y: i32) -> bool { x >= r.left && x < r.right && y >= r.top && y < r.bottom }
 
-#[derive(Default)] pub struct Counts { pub all: usize, pub cats: Vec<usize>, pub qs: Vec<usize>, pub kinds: [usize; 6] }
+#[derive(Default)] pub struct Counts { pub all: usize, pub cats: Vec<usize>, pub qs: Vec<usize>, pub kinds: [usize; 6], pub torrents: [usize; TORRENT_GROUPS.len()] }
 #[derive(Clone, Copy, PartialEq, Debug, Default)] enum Spot { #[default] None, Row(i32), Go(i32), More(i32) }
 impl Spot { fn row(self) -> i32 { match self { Spot::None => -1, Spot::Row(r) | Spot::Go(r) | Spot::More(r) => r } } }
 
@@ -69,7 +69,7 @@ impl App {
         let m = &self.m; if m.on.get() == on { return; } let (h, sel, f) = (self.hwnd.get(), self.selected(), self.filter()); let focus = unsafe { GetFocus() } == self.list.get(); if on { m.view.set(f); } m.on.set(on); set_modern(on); self.list.set(if on { m.cards.get() } else { m.table.get() }); self.rows.borrow_mut().clear(); send(self.list.get(), LVM_SETITEMCOUNT, 0, 0); m.parts.borrow_mut().clear(); m.spot.set(Spot::None); m.hot.set(Act::None); m.down.set(Act::None);
         unsafe {
             ShowWindow(if on { m.table.get() } else { m.cards.get() }, SW_HIDE); for x in [self.tree.get(), self.tools.get()] { ShowWindow(x, if on { SW_HIDE } else { SW_SHOWNA }); } SetMenu(h, if on { null_mut() } else { m.bar.get() }); KillTimer(h, 2);
-            if !on { let (k, c) = (f >> 16, f & 0xffff); self.tree_select(if k > 3 { c } else { f }); } self.arrange(); ShowWindow(self.list.get(), SW_SHOWNA); self.skin(); if focus { SetFocus(self.list.get()); }
+            if !on { let (k, c) = (f >> 16, f & 0xffff); self.tree_select(if k > 3 && k != TORRENTS { c } else { f }); } self.arrange(); ShowWindow(self.list.get(), SW_SHOWNA); self.skin(); if focus { SetFocus(self.list.get()); }
         }
         self.pull(); self.select(|i| sel.iter().any(|x| Arc::ptr_eq(x, i))); self.enable();
     }
@@ -82,17 +82,21 @@ impl App {
     fn m_dock(&self, r: &RECT) -> RECT { rect(self.m_side(r) + s(22), r.bottom - s(58), r.right - s(20), r.bottom - s(12)) }
     fn m_meter(&self, r: &RECT) -> i32 { if r.bottom < s(430) { r.bottom } else if self.m_wide(r) { r.bottom - s(144) } else { r.bottom - s(100) } }
     pub(super) fn m_arrange(&self) {
-        let r = client(self.hwnd.get()); let x = self.m_side(&r) + s(14); let [q, _, _] = self.m_top(&r); unsafe { MoveWindow(self.search.get(), q.left + s(36), q.top + s(9), (q.right - q.left - s(66)).max(s(20)), s(18), 1); MoveWindow(self.m.cards.get(), x, s(HEAD), (r.right - x - s(6)).max(0), (r.bottom - s(HEAD) - s(FOOT)).max(0), 1); send(self.m.cards.get(), LVM_SETCOLUMNWIDTH, 0, self.m_column() as isize); InvalidateRect(self.hwnd.get(), null(), 0); } self.m_refresh();
+        let r = client(self.hwnd.get()); let x = self.m_side(&r) + s(14); let [q, _, _] = self.m_top(&r); unsafe { MoveWindow(self.search.get(), q.left + s(36), q.top + s(9), (q.right - q.left - s(66)).max(s(20)), s(18), 1); let q = self.p_arrange(rect(x, s(HEAD), r.right - s(6), r.bottom - s(FOOT)), (s(8), s(14))); MoveWindow(self.m.cards.get(), q.left, q.top, (q.right - q.left).max(0), (q.bottom - q.top).max(0), 1); send(self.m.cards.get(), LVM_SETCOLUMNWIDTH, 0, self.m_column() as isize); InvalidateRect(self.hwnd.get(), null(), 0); } self.m_refresh();
     }
     fn m_parts(&self) -> Vec<Part> {
-        let m = &self.m; let (c, p, r) = (self.eng.cfg(), pal(), client(self.hwnd.get())); let (wide, sx, bottom) = (self.m_wide(&r), self.m_side(&r), self.m_meter(&r)); let n = m.counts.borrow(); let view = m.view.get(); let (kind, cat) = (view >> 16, view & 0xffff); let mut v: Vec<Part> = vec![]; let b = s(12);
+        let m = &self.m; let (c, p, r) = (self.eng.cfg(), pal(), client(self.hwnd.get())); let (wide, sx, bottom) = (self.m_wide(&r), self.m_side(&r), self.m_meter(&r)); let n = m.counts.borrow(); let view = m.view.get(); let (kind, cat) = (view >> 16, view & 0xffff); let plain = kind != 3 && kind != TORRENTS; let mut v: Vec<Part> = vec![]; let b = s(12);
         // Sidebar
         let icon = |act, icon, text: &str, r: RECT| Part { at: at(r), act, style: Style::Icon, text: text.into(), icon, ink: p.text, ..Default::default() };
         v.push(icon(Act::Menu, "menu", "Menu", rect(b, s(18), b + s(36), s(54)))); let mut y = s(66); if wide { v.push(icon(Act::Side, "side", "Make the sidebar smaller", rect(sx - b - s(36), s(18), sx - b, s(54)))); } else if r.right >= s(840) { v.push(icon(Act::Side, "side", "Make the sidebar wider", rect(b, s(58), b + s(36), s(94)))); y = s(102); }
         let top = y; y -= m.scroll.get(); { let mut nav = |y: &mut i32, act, icon, text: &str, note: String, ink, on| { v.push(Part { at: [b, *y, sx - b, *y + s(31)], act, style: Style::Nav, text: text.into(), note, icon, ink, on, off: false }); *y += s(33); };
-            nav(&mut y, Act::View(0xffff), "all", "All downloads", count(n.all), p.accent, kind != 3 && cat == 0xffff); }
+            nav(&mut y, Act::View(0xffff), "all", "All downloads", count(n.all), p.accent, plain && cat == 0xffff); }
         let head = |v: &mut Vec<Part>, y: &mut i32, t: &str| { v.push(Part { at: [b, *y, sx - b, *y + if wide { s(26) } else { s(12) }], style: Style::Head, text: t.into(), ..Default::default() }); *y += if wide { s(26) } else { s(12) }; }; head(&mut v, &mut y, "Categories");
-        for (i, k) in self.cats.borrow().iter().enumerate() { v.push(Part { at: [b, y, sx - b, y + s(31)], act: Act::View(i as isize), style: Style::Nav, text: k.clone(), note: count(n.cats.get(i).copied().unwrap_or(0)), icon: category_icon(k), ink: category_ink(k), on: kind != 3 && cat == i as isize, off: false }); y += s(33); } head(&mut v, &mut y, "Queues");
+        // The groups of torrents unfold below their category. Without that category they have a line of their own.
+        let groups = |v: &mut Vec<Part>, y: &mut i32| for (i, t) in TORRENT_GROUPS.iter().enumerate() { let (icon, ink) = [("all", p.accent), ("up", p.good), ("pause", p.warn), ("play", p.good), ("clock", p.sub), ("check", p.accent), ("alert", p.bad)][i]; v.push(Part { at: [b + if wide { s(18) } else { 0 }, *y, sx - b, *y + s(31)], act: Act::View(TORRENTS << 16 | i as isize), style: Style::Nav, text: if wide { t.to_string() } else { format!("{t} torrents") }, note: count(n.torrents[i]), icon, ink, on: kind == TORRENTS && cat == i as isize, off: false }); *y += s(33); };
+        let host = self.cats.borrow().iter().position(|k| k == "Torrents");
+        for (i, k) in self.cats.borrow().iter().enumerate() { v.push(Part { at: [b, y, sx - b, y + s(31)], act: Act::View(i as isize), style: Style::Nav, text: k.clone(), note: count(n.cats.get(i).copied().unwrap_or(0)), icon: category_icon(k), ink: category_ink(k), on: plain && cat == i as isize, off: false }); y += s(33); if host == Some(i) && (kind == TORRENTS || plain && cat == i as isize) { groups(&mut v, &mut y); } }
+        if host.is_none() { v.push(Part { at: [b, y, sx - b, y + s(31)], act: Act::View(TORRENTS << 16 | 0xffff), style: Style::Nav, text: "Torrents".into(), icon: category_icon("Torrents"), ink: category_ink("Torrents"), on: kind == TORRENTS && cat == 0xffff, ..Default::default() }); y += s(33); if kind == TORRENTS { groups(&mut v, &mut y); } } head(&mut v, &mut y, "Queues");
         for (i, q) in self.qs.borrow().iter().enumerate() { let run = self.eng.queue_running(q); v.push(Part { at: [b, y, sx - b, y + s(31)], act: Act::View(3 << 16 | i as isize), style: Style::Nav, text: if q == MAIN { "Main queue".into() } else { q.clone() }, note: count(n.qs.get(i).copied().unwrap_or(0)), icon: "queue", ink: if run { p.good } else { p.sub }, on: kind == 3 && cat == i as isize, off: false }); y += s(33); }
         m.tall.set(y + m.scroll.get() - top); m.nav.set((top, bottom)); let most = (m.tall.get() - (bottom - top)).max(0); if m.scroll.get() > most { m.scroll.set(most); drop(n); return self.m_parts(); } let (active, speed) = m.now.get(); let now = if speed < 1.0 { "0 B/s".into() } else { rate(speed) };
         if bottom < r.bottom {
@@ -101,7 +105,7 @@ impl App {
             let x = if wide { card.right - s(44) } else { card.left }; v.push(Part { at: [x, y, x + s(36), card.bottom - s(6)], act: Act::CapOn, style: Style::Switch, text: if c.limit_on { "Turn the speed limit off" } else { "Turn the speed limit on" }.into(), on: c.limit_on, ..Default::default() });
         }
         // Top of the page
-        let [find, add, more] = self.m_top(&r); let x0 = sx + s(24); let cats = self.cats.borrow(); let qs = self.qs.borrow(); let title = if kind == 3 { qs.get(cat as usize).map_or("Queues", |q| if q == MAIN { "Main queue" } else { q.as_str() }) } else { cats.get(cat as usize).map_or("All downloads", |c| c.as_str()) }; let shown = self.rows.borrow().len();
+        let [find, add, more] = self.m_top(&r); let x0 = sx + s(24); let cats = self.cats.borrow(); let qs = self.qs.borrow(); let title = if kind == 3 { qs.get(cat as usize).map_or("Queues", |q| if q == MAIN { "Main queue" } else { q.as_str() }) } else if kind == TORRENTS { ["Downloading torrents", "Seeding torrents", "Paused torrents", "Active torrents", "Inactive torrents", "Completed torrents", "Failed torrents"].get(cat as usize).copied().unwrap_or("Torrents") } else { cats.get(cat as usize).map_or("All downloads", |c| c.as_str()) }; let shown = self.rows.borrow().len();
         v.push(Part { at: [x0, s(18), find.left - s(12), s(54)], style: Style::Title, text: title.into(), note: if shown == 1 { "1 item".into() } else { format!("{shown} items") }, ..Default::default() }); if unsafe { GetWindowTextLengthW(self.search.get()) } > 0 { v.push(icon(Act::Clear, "x", "Clear the search", rect(find.right - s(32), find.top + s(4), find.right - s(4), find.bottom - s(4)))); }
         v.push(Part { at: at(add), act: Act::Cmd(ADD), style: Style::Main, text: if add.right - add.left > s(60) { "Add download".into() } else { String::new() }, icon: "plus", ..Default::default() }); v.push(Part { at: at(more), act: Act::Adds, style: Style::Main, icon: "down", ..Default::default() });
         // Chips
@@ -110,7 +114,7 @@ impl App {
         if kind == 3 { let q = qs.get(cat as usize).and_then(|q| c.queues.iter().find(|x| x.name == *q)); let run = q.is_some_and(|q| self.eng.queue_running(&q.name)); if run { v.extend(chip(&mut x, Act::Cmd(STOPQ), "stop", "Stop the queue", String::new(), false, false)); } else { v.extend(chip(&mut x, Act::Cmd(STARTQ), "play", "Start the queue", String::new(), false, !self.allowed(STARTQ))); }
             v.extend(chip(&mut x, Act::Cmd(SCHED), "clock", "Schedule", String::new(), false, false)); if let Some(q) = q.filter(|q| q.start_on) { v.push(Part { at: [x + s(4), y, edge, y + s(30)], style: Style::Text, text: format!("Starts {}at {}", if q.once.is_empty() { String::new() } else { format!("{} ", q.once) }, q.start), ink: p.sub, ..Default::default() }); }
         } else {
-            for (k, t) in KINDS { if k == 5 && n.kinds[5] == 0 && kind != 5 { continue; } v.extend(chip(&mut x, Act::Kind(k), "", t, count(n.kinds[k as usize]), k == kind, false)); }
+            for (k, t) in KINDS { if !plain { break; } if k == 5 && n.kinds[5] == 0 && kind != 5 { continue; } v.extend(chip(&mut x, Act::Kind(k), "", t, count(n.kinds[k as usize]), k == kind, false)); }
             v.push(Part { at: [end - wd, y, end, y + s(30)], act: Act::Sort, style: Style::Chip, text: order, icon: "sort", note: "\u{1}".into(), ..Default::default() });
         }
         // Dock
@@ -229,7 +233,7 @@ impl App {
     }
     /// After categories or queues changed: stays on the same one by name, or goes back to all downloads.
     pub(super) fn m_moved(&self, cats: &[String], qs: &[String]) {
-        let v = self.m.view.get(); let (kind, i) = (v >> 16, (v & 0xffff) as usize); if i == 0xffff { return; } let (old, new) = if kind == 3 { (qs, self.qs.borrow()) } else { (cats, self.cats.borrow()) };
+        let v = self.m.view.get(); let (kind, i) = (v >> 16, (v & 0xffff) as usize); if i == 0xffff || kind == TORRENTS { return; } let (old, new) = if kind == 3 { (qs, self.qs.borrow()) } else { (cats, self.cats.borrow()) };
         self.m.view.set(match old.get(i).and_then(|n| new.iter().position(|x| x == n)) { Some(k) => kind << 16 | k as isize, None if kind == 3 => 0xffff, None => kind << 16 | 0xffff });
     }
     fn m_flash(&self, a: Act) { for q in self.m.parts.borrow().iter().filter(|q| a != Act::None && q.act == a) { unsafe { InvalidateRect(self.hwnd.get(), &q.rect(), 0); } } }
@@ -241,7 +245,7 @@ impl App {
         let v = self.m.view.get(); let c = self.eng.cfg();
         match a {
             Act::None => {} Act::Menu => self.open_menu(), Act::Adds => self.popup(self.m.adds.get(), self.m_under(a)), Act::Sort => self.popup(self.m.sorts.get(), self.m_under(a)), Act::More => { let p = self.m_under(a); self.popup(self.ctx.get(), p); } Act::Side => self.command(SIDE), Act::Cmd(id) => self.command(id),
-            Act::View(x) => self.show_view(if x >> 16 == 0 && v >> 16 != 3 { v >> 16 << 16 | x } else { x }), Act::Kind(k) => self.show_view(k << 16 | v & 0xffff), Act::Clear => { unsafe { SetWindowTextW(self.search.get(), w("").as_ptr()); SetFocus(self.search.get()); } }
+            Act::View(x) => self.show_view(if x >> 16 == 0 && v >> 16 != 3 && v >> 16 != TORRENTS { v >> 16 << 16 | x } else { x }), Act::Kind(k) => self.show_view(k << 16 | v & 0xffff), Act::Clear => { unsafe { SetWindowTextW(self.search.get(), w("").as_ptr()); SetFocus(self.search.get()); } }
             Act::CapOn if c.limit_on || c.speed_limit > 0 => { self.eng.configure(|c| c.limit_on = !c.limit_on); self.pull(); }
             Act::Cap | Act::CapOn => { let h = self.hwnd.get(); if let Some(t) = tools::prompt(h, "Speed limit", "Limit in KB/s for all downloads together (0 for none)", &if c.speed_limit > 0 { c.speed_limit / 1024 } else { 500 }.to_string()) { match t.parse::<i64>() { Ok(n) if (0..100_000_000).contains(&n) => self.eng.configure(|c| { c.speed_limit = n * 1024; c.limit_on = n > 0; }), _ => dialogs::say(h, "Speed limit", "Enter a number, such as 500.") } } self.pull(); }
         }

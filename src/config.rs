@@ -4,6 +4,7 @@ use crate::{sys::{seal, unseal}, xml::Node};
 pub trait Field: Sized { fn read(s: &str) -> Option<Self>; fn show(&self) -> String; }
 impl Field for String { fn read(s: &str) -> Option<String> { Some(s.into()) } fn show(&self) -> String { self.clone() } }
 impl Field for bool { fn read(s: &str) -> Option<bool> { Some(s.trim().eq_ignore_ascii_case("true")) } fn show(&self) -> String { if *self { "True" } else { "False" }.into() } }
+impl Field for i32 { fn read(s: &str) -> Option<i32> { s.trim().parse().ok() } fn show(&self) -> String { self.to_string() } }
 impl Field for u32 { fn read(s: &str) -> Option<u32> { s.trim().parse().ok() } fn show(&self) -> String { self.to_string() } }
 impl Field for i64 { fn read(s: &str) -> Option<i64> { s.trim().parse().ok() } fn show(&self) -> String { self.to_string() } }
 /// Text that is encrypted for this Windows account wherever it is stored.
@@ -53,14 +54,14 @@ macro_rules! settings { ($($f:ident $n:literal $t:ty = $d:expr;)*) => {
     } } }
 settings! {
     base_folder "BaseFolder" String = String::new(); connections "Connections" u32 = 8; retries "MaxRetries" u32 = 10; speed_limit "SpeedLimit" i64 = 0; limit_on "LimitOn" bool = false; theme "Theme" String = "System".into(); look "Interface" String = "Classic".into(); category_folders "CategoryFolders" bool = true; place "Place" String = String::new(); downloads "Downloads" String = String::new(); torrents_own "TorrentCategory" bool = false;
-    show_progress "ShowProgress" bool = true; show_complete "ShowComplete" bool = true; close_to_tray "CloseToTray" bool = true; tray_told "TrayTold" bool = false; watch_clipboard "WatchClipboard" bool = false; agent "UserAgent" String = AGENT.into(); columns "Columns" String = String::new(); window "Window" String = String::new(); progress_size "ProgressSize" String = String::new();
+    show_progress "ShowProgress" bool = true; show_complete "ShowComplete" bool = true; close_to_tray "CloseToTray" bool = true; tray_told "TrayTold" bool = false; hide_told "HideTold" bool = false; watch_clipboard "WatchClipboard" bool = false; agent "UserAgent" String = AGENT.into(); columns "Columns" String = String::new(); window "Window" String = String::new(); progress_size "ProgressSize" String = String::new();
     categories "Categories" Vec<Category> = default_categories(); queues "Queues" Vec<Queue> = vec![]; logins "Logins" Vec<Login> = vec![];
     proxy_mode "ProxyMode" String = "System".into(); proxy "Proxy" String = String::new(); proxy_user "ProxyUser" String = String::new(); proxy_password "ProxyPassword" Secret = Secret::default();
     cap_on "DataCapOn" bool = false; cap_mb "DataCapMB" i64 = 5120; cap_hours "DataCapHours" u32 = 4; cap_start "DataCapStart" i64 = 0; cap_used "DataCapUsed" i64 = 0;
     capture_types "CaptureTypes" String = default_capture(); capture_from_mb "CaptureFromMB" u32 = 5; capture_skip "CaptureSkipSites" String = String::new(); skip_key "SkipKey" String = "Alt".into(); video_button "VideoButton" bool = true;
     sounds "Sounds" bool = false; scan_on "VirusScan" bool = true; scanner "Scanner" String = String::new(); scanner_args "ScannerArguments" String = String::new(); ffmpeg "FFmpeg" String = String::new(); ytdlp "YtDlp" String = String::new(); tube_quality "YouTubeQuality" String = "1080".into(); drop_box "DropBox" bool = false; drop_at "DropBoxPosition" String = String::new();
     torrent_peers "TorrentPeers" u32 = 60; upload_limit "UploadLimit" i64 = 0; seed_on "Seed" bool = true; seed_percent "SeedPercent" u32 = 100; dht "FindPeers" bool = true; listen_on "AcceptPeers" bool = false; listen_port "PeerPort" u32 = 51423;
-    update_on "Updates" bool = true; update_last "UpdatesChecked" i64 = 0; update_skip "UpdatesSkip" String = String::new(); resume "Resume" String = String::new();
+    files_panel "TorrentFiles" bool = true; files_height "TorrentFilesHeight" i32 = 230; update_on "Updates" bool = true; update_last "UpdatesChecked" i64 = 0; update_skip "UpdatesSkip" String = String::new(); resume "Resume" String = String::new();
 }
 pub const AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) PDM/1.7";
 /// Everything in the default categories except plain text, which browsers show themselves.
@@ -72,7 +73,7 @@ impl Settings {
     /// Repairs anything missing or out of range after loading.
     pub fn settle(&mut self) {
         if self.base_folder.is_empty() { self.base_folder = own_downloads(); }
-        self.connections = self.connections.clamp(1, 32); self.retries = self.retries.min(100); self.cap_hours = self.cap_hours.clamp(1, 24 * 31); self.cap_mb = self.cap_mb.clamp(1, 100_000_000); self.torrent_peers = self.torrent_peers.clamp(5, 300); self.seed_percent = self.seed_percent.clamp(10, 100_000); self.listen_port = self.listen_port.clamp(1024, 65535); if AGENT.rsplit_once('/').is_some_and(|(a, _)| self.agent.starts_with(a)) { self.agent = AGENT.into(); }
+        self.connections = self.connections.clamp(1, 32); self.files_height = self.files_height.clamp(100, 4000); self.retries = self.retries.min(100); self.cap_hours = self.cap_hours.clamp(1, 24 * 31); self.cap_mb = self.cap_mb.clamp(1, 100_000_000); self.torrent_peers = self.torrent_peers.clamp(5, 300); self.seed_percent = self.seed_percent.clamp(10, 100_000); self.listen_port = self.listen_port.clamp(1024, 65535); if AGENT.rsplit_once('/').is_some_and(|(a, _)| self.agent.starts_with(a)) { self.agent = AGENT.into(); }
         if !self.queues.iter().any(|q| q.name == MAIN) { self.queues.insert(0, Queue::new(MAIN)); }
     }
     pub fn category_of(&self, file: &str) -> String { self.categories.iter().find(|c| has_type(&c.types, file)).map_or(GENERAL, |c| &c.name).into() }
