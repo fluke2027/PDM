@@ -37,26 +37,50 @@ pub fn add_url(owner: HWND, url: &str) -> Option<Data> {
     f.handler(H(o)); f.modal(owner); let r = out.borrow_mut().take(); r
 }
 
+/// What was typed into the login window: name, password, and whether to keep them.
+pub type Typed = Rc<RefCell<Option<((String, String), bool)>>>;
+/// The window that asks for a server's login. It is not shown yet; `notify` gets a message from it when it closes.
+pub fn login(owner: HWND, eng: &Engine, d: &Data, at: &str, refused: bool, notify: Option<(HWND, u32)>) -> (Rc<Form>, Typed) {
+    struct H(Typed, Option<(HWND, u32)>, bool);
+    impl Handler for H {
+        fn opened(&self, f: &Rc<Form>) { if self.1.is_some() && owner_of(f).is_null() { unsafe { SetWindowPos(f.hwnd(), HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); } } f.focus(if self.2 { 13 } else { 12 }); }
+        fn command(&self, f: &Rc<Form>, id: i32, _: u32) { if id != OK { return; } let u = f.text(12).trim().to_string(); if u.is_empty() { return f.focus(12); } *self.0.borrow_mut() = Some(((u, f.text(13)), f.checked(14))); f.end(OK); }
+        fn closed(&self, _: &Form) { if let Some((h, m)) = self.1 { unsafe { PostMessageW(h, m, 0, 0); } } }
+    }
+    let host = at.split_once("://").map_or(at, |x| x.1); let u = http::Url::parse(at); let user = if d.user.is_empty() { u.as_ref().and_then(|u| eng.cfg().login_for(&u.host).map(|l| l.user.clone())).unwrap_or_default() } else { d.user.clone() };
+    let f = Form::new(owner, "Login needed", (440, 226), false, owner.is_null()); f.label(10, &if refused { format!("{host} didn't accept that login. Check it and try again.") } else { format!("{host} needs a login for this download.") }, if refused { Ink::Bad } else { Ink::Text }, (16, 12, 408, 24)); f.label(11, &d.file, Ink::Sub, (16, 36, 408, 24));
+    f.label(9, "Login", Ink::Text, (16, 70, 76, 24)); f.field(12, &user, 96, 70, 328, false); f.label(9, "Password", Ink::Text, (16, 102, 76, 24)); f.field(13, "", 96, 102, 328, true); f.check(14, "Remember it for this site", false, 96, 132, 328); if !u.is_some_and(|u| u.https) { f.label(15, "The connection to this server isn't encrypted.", Ink::Sub, (96, 156, 328, 24)); }
+    ok_cancel(&f, 188, 440, "Log in"); let out = Typed::default(); f.handler(H(out.clone(), notify, !user.is_empty())); (f, out)
+}
+fn owner_of(f: &Form) -> HWND { unsafe { GetWindow(f.hwnd(), GW_OWNER) } }
+/// Gets the login a server wants for `d`, from the user unless it is known already. True if it is worth trying again.
+pub fn sign_in(f: &Rc<Form>, eng: &Arc<Engine>, d: &RefCell<Data>, at: &str, refused: bool) -> bool {
+    let now = d.borrow().clone(); if let Some(x) = eng.known_login(at, (&now.user, &now.password)) { d.borrow_mut().sign(at, x); return true; }
+    let (g, out) = login(f.hwnd(), eng, &now, at, refused, None); g.modal(f.hwnd()); let Some((x, keep)) = out.take() else { return false }; eng.give_login(at, x.clone(), keep); d.borrow_mut().sign(at, x); !f.hwnd().is_null()
+}
+
 /// The Download File Info window. The second value is the queue when the user chose "download later".
 pub fn file_info(owner: HWND, eng: &Arc<Engine>, d: Data) -> Option<(Data, Option<String>)> {
     let c = eng.cfg(); let names = c.category_names(); let names: Vec<&str> = names.iter().map(|s| s.as_str()).collect(); let queues: Vec<&str> = c.queues.iter().map(|q| q.name.as_str()).collect();
-    let mut d = d; if d.file.is_empty() { d.file = http::name_from("", &d.url, &d.url, ""); } d.category = c.category_of(&d.file); let f = Form::new(owner, "Download File Info", (600, 218), false, owner.is_null());
+    let mut d = d; if d.user.is_empty() { if let Some((u, n, p)) = http::split_login(&d.url) { d.url = u; d.user = n; d.password = p; } } if d.file.is_empty() { d.file = http::name_from("", &d.url, &d.url, ""); } d.category = c.category_of(&d.file); let f = Form::new(owner, "Download File Info", (600, 218), false, owner.is_null());
     f.label(9, "URL", Ink::Text, (14, 14, 80, 24)); f.plain(10, &d.url, 100, 14, 396); f.label(9, "Category", Ink::Text, (14, 46, 80, 24)); f.combo(11, &names, &d.category, 100, 46, 160); if queues.len() > 1 { f.label(9, "Queue for later", Ink::Text, (272, 46, 100, 24)); f.combo(19, &queues, MAIN, 372, 46, 128); } f.label(9, "Save As", Ink::Text, (14, 80, 80, 24)); f.field(12, "", 100, 80, 362, false); f.button(13, "...", 468, 78, 32);
     f.label(9, "Description", Ink::Text, (14, 114, 80, 24)); f.field(14, "", 100, 114, 400, false); f.label(15, if d.captured { "From your browser" } else { "Checking the file..." }, Ink::Sub, (100, 144, 486, 24)); f.canvas(16, (524, 26, 44, 44)); f.label(17, &if d.size > 0 { app::size(d.size) } else { String::new() }, Ink::Text, (516, 78, 80, 24)); f.face(17, Face::Bold);
     f.button(18, "Download Later", 100, 178, 130); f.button(OK, "Start Download", 240, 178, 130); f.button(CANCEL, "Cancel", 496, 178, 92);
     struct H { eng: Arc<Engine>, d: Rc<RefCell<Data>>, later: Rc<RefCell<Option<String>>>, edited: Cell<bool>, picked: Cell<bool>, busy: Cell<bool>, stop: Arc<http::Stop> }
     impl H { fn fill(&self, f: &Form) { let p = { let d = self.d.borrow(); self.eng.cfg().folder_for(&d.category).join(&d.file).display().to_string() }; self.busy.set(true); f.set(12, &p); send(f.item(12), EM_SETSEL, p.encode_utf16().count(), -1); self.busy.set(false); }
+        fn probe(&self, f: &Form) { let d = self.d.borrow().clone(); let r = request(&d, &self.eng.cfg(), &d.url); let (h, stop) = (f.hwnd() as usize, self.stop.clone());
+            let _ = std::thread::Builder::new().stack_size(512 << 10).spawn(move || { let x = net::first(&r, &stop).map(|x| x.0); let p = Box::into_raw(Box::new(x)); unsafe { if PostMessageW(h as HWND, WM_APP + 10, 0, p as isize) == 0 { drop(Box::from_raw(p)); } } }); }
         fn take(&self, f: &Form) -> bool {
             let Some((dir, file)) = split_path(&f.text(12)) else { say(f.hwnd(), "Save As", "Choose a folder and file name to save to."); return false };
             let mut d = self.d.borrow_mut(); d.folder = dir; d.file = file; d.category = f.choice(11); d.description = f.text(14).trim().into(); true } }
     impl Handler for H {
         fn opened(&self, f: &Rc<Form>) {
-            self.fill(f); let d = self.d.borrow(); if d.captured { unsafe { SetWindowPos(f.hwnd(), HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); } return; }   // the browser already told us what it knows; asking again could use up a one-time link
-            let r = request(&d, &self.eng.cfg(), &d.url); let (h, stop) = (f.hwnd() as usize, self.stop.clone());
-            let _ = std::thread::Builder::new().stack_size(512 << 10).spawn(move || { let x = net::first(&r, &stop).map(|x| x.0).map_err(|e| e.explain()); let p = Box::into_raw(Box::new(x)); unsafe { if PostMessageW(h as HWND, WM_APP + 10, 0, p as isize) == 0 { drop(Box::from_raw(p)); } } });
+            self.fill(f); if self.d.borrow().captured { unsafe { SetWindowPos(f.hwnd(), HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); } return; }   // the browser already told us what it knows; asking again could use up a one-time link
+            self.probe(f);
         }
         fn message(&self, f: &Rc<Form>, m: u32, _: WPARAM, l: LPARAM) {
-            if m != WM_APP + 10 { return; } let x = unsafe { *Box::from_raw(l as *mut Result<http::Info, String>) }; let i = match x { Err(e) => { f.ink(15, Ink::Bad); return f.set(15, &e); } Ok(i) => i }; f.set(17, &app::size(i.size)); f.set(15, if i.resumable { "This download can be paused and resumed." } else { "This server doesn't support resuming." });
+            if m != WM_APP + 10 { return; } let x = unsafe { *Box::from_raw(l as *mut Result<http::Info, http::Error>) };
+            let i = match x { Err(e) => { f.ink(15, Ink::Bad); f.set(15, &e.explain()); if let http::Error::Login { at, refused } = e { if sign_in(f, &self.eng, &self.d, &at, refused) { f.ink(15, Ink::Sub); f.set(15, "Checking the file..."); self.probe(f); } } return; } Ok(i) => i }; f.set(17, &app::size(i.size)); f.set(15, if i.resumable { "This download can be paused and resumed." } else { "This server doesn't support resuming." });
             if !self.edited.get() { { let mut d = self.d.borrow_mut(); d.file = i.name; if !self.picked.get() { d.category = self.eng.cfg().category_of(&d.file); } } let c = self.d.borrow().category.clone(); f.choose(11, &c); self.fill(f); f.redraw(16); }
         }
         fn draw(&self, _: i32, dc: HDC, r: RECT) { draw_big(dc, r, file_icon(&self.d.borrow().file, true)); }
@@ -122,6 +146,7 @@ pub fn progress(eng: &Arc<Engine>, item: &Arc<Item>, activate: bool) -> (Rc<Form
 impl Progress {
     fn pull(&self, f: &Rc<Form>) {
         let d = self.item.get().clone(); let st = d.status; let pct = format!("{}% ", (d.fraction() * 100.0) as i32); let t = (if d.size > 0 || !d.kind.is_empty() { pct } else { String::new() }) + &d.file; if window_text(f.hwnd()) != t { unsafe { SetWindowTextW(f.hwnd(), w(&t).as_ptr()); } }
+        let (on, part) = match st { Status::Complete => (Task::Off, 0.0), Status::Error => (Task::Bad, if d.fraction() > 0.0 { d.fraction() } else { 1.0 }), x if !x.active() || self.eng.capped_until().is_some() => (Task::Paused, d.fraction()), _ if d.size > 0 || d.fraction() > 0.0 => (Task::On, d.fraction()), _ => (Task::Busy, 0.0) }; task(f.hwnd(), on, part);
         f.ink(11, match st { Status::Error => Ink::Bad, Status::Complete => Ink::Good, _ => Ink::Accent }); f.set(11, &match st { Status::Error => d.error.clone(), Status::Downloading => match self.eng.capped_until() { Some(t) => format!("Data limit reached. Continues at {}", app::time(t)), None if !d.note.is_empty() => d.note.clone(), None if d.kind == "torrent" => if d.segments.first().is_some_and(|s| s.doing == Doing::Checking) { "Checking the files that are already here...".into() } else if self.item.swarm().is_some_and(|s| s.faces().is_empty()) { "Looking for people who have this...".into() } else { "Receiving data...".into() }, None if !d.kind.is_empty() && d.parts.0 == d.parts.1 && d.parts.1 > 0 => "Joining the video...".into(), None => "Receiving data...".into() }, Status::Connecting if !d.note.is_empty() => d.note.clone(), _ => app::status(&d) }); let n = d.done(); let film = matches!(d.kind.as_str(), "hls" | "dash" | crate::tube::KIND); let swarm = self.item.swarm(); f.set(12, &if film && d.size < 0 { if d.parts.0 > 0 { format!("About {}", app::size((n as f64 / d.fraction()) as i64)) } else { String::new() } } else { app::size(d.size) }); f.set(13, &if film && st != Status::Complete { format!("{}  (piece {} of {})", app::size(n), d.parts.0, d.parts.1) } else if d.size > 0 { format!("{}  ({})", app::size(n), app::percent(&d)) } else { app::size(n) });
         f.set(14, &app::rate(d.speed)); f.set(15, &app::left(d.seconds_left())); f.set(16, if st == Status::Connecting || d.size < 0 && n == 0 && d.kind.is_empty() { "" } else if d.resumable { "Yes" } else { "No" }); if d.kind == "torrent" { let t = match &swarm { Some(s) => { let v = s.faces(); let up: f64 = v.iter().map(|f| f.rate_up).sum(); let mut t = format!("{} connected, {} found", v.len(), s.known()); if up >= 1.0 { t += &format!("   |   Uploading {}", app::rate(up)); } let c = s.complaint(); if v.is_empty() && !c.is_empty() { t += &format!("   |   {c}"); } t } None => String::new() }; f.set(16, &t); } if self.bar.when.get().is_none() { self.bar.step(d.fraction(), 1000, 1.0); } if st.active() || self.bar.at.get() != d.fraction() { if animations() { f.animate(true); } else { self.bar.at.set(d.fraction()); } } f.set(26, if st.active() { "Pause" } else if st == Status::Complete { "Close" } else { "Start" }); f.redraw(20); if !self.details.get() { return; } f.redraw(29);
         let mut segs = d.segments; segs.sort_by_key(|s| s.start); let rows: Vec<[String; 3]> = if d.kind == "torrent" { swarm.map_or(vec![], |s| s.faces()).into_iter().enumerate().map(|(i, p)| { let mut t = format!("{}   {}   {}%", p.who, p.client, (p.done * 100.0) as i32); if p.rate_down >= 1.0 { t += &format!("   {}", app::rate(p.rate_down)); } if p.rate_up >= 1.0 { t += &format!("   \u{2191} {}", app::rate(p.rate_up)); } [(i + 1).to_string(), app::size(p.down), t] }).collect() } else { segs.iter().filter(|s| s.active || !s.done() && !st.active() && d.kind.is_empty()).enumerate().map(|(i, s)| [(i + 1).to_string(), app::size(s.pos - s.start), if s.active { s.doing.text() } else { "Stopped".into() }]).collect() };
@@ -197,7 +222,7 @@ pub fn properties(owner: HWND, eng: &Arc<Engine>, item: &Arc<Item>) {
     row("Address", 134); row("Referer", 164); if lock { f.plain(12, &d.url, 110, 134, 436); f.plain(13, &d.referer, 110, 164, 436); } else { f.field(12, &d.url, 110, 134, 436, false); f.field(13, &d.referer, 110, 164, 436, false); } row("Description", 194); f.field(14, &d.description, 110, 194, 436, false); ok_cancel(&f, 230, 560, "OK"); let (e, i) = (eng.clone(), item.clone());
     f.handler(WithIcon(file_icon(&d.file, true), move |f, id, _| if id == OK {
         let u = f.text(12).trim().to_string(); if !lock && !http::is_url(&u) { return say(f.hwnd(), "Address", "The address needs to start with http://, https:// or ftp://."); }
-        { let mut d = i.get(); if !lock && d.url != u { d.url = u; d.final_url.clear(); } if !lock { d.referer = f.text(13).trim().into(); } d.description = f.text(14).trim().into(); } e.save(); f.end(OK);   // a fresh link for an expired one; progress is kept
+        { let mut d = i.get(); if !lock && d.url != u { d.url = u; d.final_url.clear(); if !d.login_at.is_empty() { d.login_at.clear(); d.user.clear(); d.password.clear(); } } if !lock { d.referer = f.text(13).trim().into(); } d.description = f.text(14).trim().into(); } e.save(); f.end(OK);   // a fresh link for an expired one; progress is kept
     })); f.modal(owner);
 }
 

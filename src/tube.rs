@@ -61,8 +61,8 @@ fn keep_fresh(home: &Path, c: &Settings) {
 }
 
 // ---- asking it --------------------------------------------------------------------------------
-#[derive(Clone, Debug, PartialEq)] pub struct Fail { pub text: String, /** A newer yt-dlp may fix it. */ pub stale: bool }
-fn no(t: &str) -> Fail { Fail { text: t.into(), stale: false } }
+#[derive(Clone, Debug, PartialEq)] pub struct Fail { pub text: String, /** A newer yt-dlp may fix it. */ pub stale: bool, /** The server that wants a login, and whether it refused one. */ pub ask: Option<(String, bool)> }
+fn no(t: &str) -> Fail { Fail { text: t.into(), stale: false, ask: None } }
 /// Ends a program and everything it started when dropped.
 struct Job(HANDLE);
 impl Job { fn of(p: &std::process::Child) -> Job { unsafe { let j = CreateJobObjectW(null(), null()); let mut i: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed(); i.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE; SetInformationJobObject(j, JobObjectExtendedLimitInformation, &i as *const _ as *const c_void, size_of_val(&i) as u32); AssignProcessToJobObject(j, p.as_raw_handle() as HANDLE); Job(j) } } }
@@ -83,7 +83,7 @@ pub fn explain(err: &str) -> Fail {
     if has(&["private video"]) { return no("This video is private, so PDM can't download it."); } if has(&["members-only", "join this channel", "requires payment", "youtube premium"]) { return no("This video is only for paying members, so PDM can't download it."); }
     if has(&["will begin", "premieres in", "is offline"]) { return no("This video hasn't started yet."); } if has(&["drm"]) { return no(PROTECTED); } if has(&["getaddrinfo", "timed out", "connection", "unreachable", "ssl"]) { return no("PDM couldn't reach YouTube. Check your internet connection, then try again."); }
     if has(&["video unavailable", "not available", "isn't available", "has been removed", "been terminated", "copyright", "does not exist"]) { let t = l.split(['.', '\n']).next().unwrap_or(l); return no(&format!("YouTube says: {t}.")); }
-    let t: String = l.split(['.', ';']).next().unwrap_or("").chars().take(160).collect(); Fail { text: if t.is_empty() { "yt-dlp couldn't read this video.".into() } else { format!("yt-dlp couldn't read this video: {t}.") }, stale: true }
+    let t: String = l.split(['.', ';']).next().unwrap_or("").chars().take(160).collect(); Fail { text: if t.is_empty() { "yt-dlp couldn't read this video.".into() } else { format!("yt-dlp couldn't read this video: {t}.") }, stale: true, ask: None }
 }
 
 static SEEN: Mutex<Vec<(String, Instant, Arc<Film>)>> = Mutex::new(vec![]);   // the addresses stay good for some hours
@@ -101,14 +101,14 @@ pub fn look(home: &Path, c: &Settings, id: &str, stop: &Arc<Stop>) -> Result<Arc
 #[derive(Debug)] pub struct Film { pub title: String, pub forms: Vec<Form> }
 impl Film {
     pub fn read(json: &str) -> Result<Film, Fail> {
-        let j = Json::parse(json.trim()).ok_or_else(|| Fail { text: "yt-dlp gave an answer PDM can't read.".into(), stale: true })?; if matches!(j.get("live_status").str(), "is_live" | "is_upcoming" | "post_live") { return Err(no(LIVE)); } let mut locked = false; let mut forms = vec![]; let empty = vec![]; let v = if let Json::Arr(v) = j.get("formats") { v } else { &empty };
+        let j = Json::parse(json.trim()).ok_or_else(|| Fail { text: "yt-dlp gave an answer PDM can't read.".into(), stale: true, ask: None })?; if matches!(j.get("live_status").str(), "is_live" | "is_upcoming" | "post_live") { return Err(no(LIVE)); } let mut locked = false; let mut forms = vec![]; let empty = vec![]; let v = if let Json::Arr(v) = j.get("formats") { v } else { &empty };
         for f in v {
             let s = |k| f.get(k).str(); let n = |k| f.get(k).num().unwrap_or(0.0).clamp(-1e15, 1e15) as i64; let list = match s("protocol") { "https" | "http" => false, "m3u8_native" | "m3u8" => true, _ => continue }; if f.get("has_drm") == &Json::Bool(true) { locked = true; continue; } if !http::is_web(s("url")) { continue; }
             let (vc, ac) = (s("vcodec"), s("acodec")); let picture = vc != "none" && n("height") > 0; let sound = ac != "none" && (vc == "none" || !ac.is_empty()); if !picture && !sound { continue; } let named: i64 = s("format_note").split_once('p').and_then(|x| x.0.parse().ok()).unwrap_or(0); let side = if n("width") > 0 { n("width").min(n("height")) } else { n("height") };
             let codec = if picture { if vc.starts_with("avc") { 0 } else if vc.starts_with("vp") { 1 } else if vc.starts_with("av01") { 2 } else { 3 } } else if ac.starts_with("mp4a") { 0 } else { 1 };
             forms.push(Form { id: s("format_id").into(), url: s("url").into(), agent: f.get("http_headers").get("User-Agent").str().into(), height: if !picture { 0 } else if named > 0 { named } else { side }, fps: n("fps"), size: if n("filesize") > 0 { n("filesize") } else { -1 }, about: n("filesize").max(n("filesize_approx")), rate: (f.get("tbr").num().unwrap_or(0.0) * 1000.0) as i64, sound, list, codec, hdr: !matches!(s("dynamic_range"), "" | "SDR"), lang: n("language_preference"), drc: s("format_id").contains("-drc") });
         }
-        if forms.is_empty() { return Err(if locked { no(PROTECTED) } else { Fail { text: "YouTube didn't offer this video in a form PDM can download.".into(), stale: true } }); } let t = j.get("title").str().replace(['/', '\\'], "_"); Ok(Film { title: http::clean_name(if t.trim().is_empty() { "YouTube video" } else { &t }), forms })
+        if forms.is_empty() { return Err(if locked { no(PROTECTED) } else { Fail { text: "YouTube didn't offer this video in a form PDM can download.".into(), stale: true, ask: None } }); } let t = j.get("title").str().replace(['/', '\\'], "_"); Ok(Film { title: http::clean_name(if t.trim().is_empty() { "YouTube video" } else { &t }), forms })
     }
     fn sound(&self) -> Option<&Form> { self.forms.iter().filter(|f| f.height == 0).min_by_key(|f| (f.list, -f.lang, f.drc, f.codec, -f.rate)) }
     /// The best form of one height. MP4's own H.264 plays everywhere; `av1` asks for the smaller, newer kind.

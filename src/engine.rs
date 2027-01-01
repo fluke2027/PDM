@@ -1,5 +1,5 @@
 //! Segmented downloads, the queue, the scheduler, and the saved list.
-use crate::{config::{own_downloads, After, Settings}, http::{self, Error, Request, Stop}, bt, net::{self, Body}, swarm::{self, Swarm}, sys::*, xml::Node, portable::follow, tube};
+use crate::{config::{own_downloads, After, Login, Settings}, http::{self, Error, Request, Stop}, bt, net::{self, Body}, swarm::{self, Swarm}, sys::*, xml::Node, portable::follow, tube};
 use std::{collections::{HashMap, HashSet}, fs, io, os::windows::fs::{FileExt, OpenOptionsExt}, path::{Path, PathBuf}, sync::{atomic::{AtomicBool, AtomicI64, AtomicU32, Ordering::*}, Arc, Condvar, Mutex, MutexGuard}, thread, time::{Duration, Instant}};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, PartialOrd, Ord)]
@@ -24,13 +24,13 @@ impl Segment {
 
 #[derive(Clone)]
 pub struct Data {
-    pub url: String, pub final_url: String, pub file: String, pub folder: PathBuf, pub category: String, pub description: String, pub referer: String, pub user: String, pub password: String, pub agent: String, pub cookies: String,
+    pub url: String, pub final_url: String, pub file: String, pub folder: PathBuf, pub category: String, pub description: String, pub referer: String, pub user: String, pub password: String, /** The server the login is for, if a redirect leads to another one than `url`. */ pub login_at: String, /** The server that wants a login, and whether it refused one. */ pub ask: Option<(String, bool)>, pub agent: String, pub cookies: String,
     pub etag: String, pub modified: String, pub error: String, pub size: i64, pub resumable: bool, pub queue: String, pub order: i64, pub limit: i64, pub note: String, pub kind: String, pub video: String, pub audio: String, pub parts: (u32, u32), /** Files of a torrent to leave out, by number. */ pub skip: String, pub uploaded: i64, /** Keep uploading when finished. */ pub seed: bool, pub seeding: bool, /** Torrents: get the pieces from first to last. */ pub seq: bool, /** Torrents: get both ends of every file before the rest. */ pub ends: bool, pub name_fixed: bool, pub captured: bool, pub connections: u32, pub status: Status,
     pub added: i64, pub tried: i64, pub completed: i64, pub segments: Vec<Segment>, pub speed: f64, pub sample: Option<(Instant, i64)>,
 }
 impl Default for Data {
     fn default() -> Self {
-        let s = String::new; Data { url: s(), final_url: s(), file: s(), folder: PathBuf::new(), category: s(), description: s(), referer: s(), user: s(), password: s(), agent: s(), cookies: s(), etag: s(), modified: s(), error: s(), size: -1, resumable: false, queue: s(), order: 0, limit: 0, note: s(), kind: s(), video: s(), audio: s(), parts: (0, 0), skip: s(), uploaded: 0, seed: false, seeding: false, seq: false, ends: false,
+        let s = String::new; Data { url: s(), final_url: s(), file: s(), folder: PathBuf::new(), category: s(), description: s(), referer: s(), user: s(), password: s(), login_at: s(), ask: None, agent: s(), cookies: s(), etag: s(), modified: s(), error: s(), size: -1, resumable: false, queue: s(), order: 0, limit: 0, note: s(), kind: s(), video: s(), audio: s(), parts: (0, 0), skip: s(), uploaded: 0, seed: false, seeding: false, seq: false, ends: false,
             name_fixed: false, captured: false, connections: 0, status: Status::Paused, added: now(), tried: 0, completed: 0, segments: vec![], speed: 0.0, sample: None }
     }
 }
@@ -38,6 +38,7 @@ impl Data {
     pub fn path(&self) -> PathBuf { self.folder.join(&self.file) }
     pub fn done(&self) -> i64 { if self.status == Status::Complete { self.size.max(0) } else { self.segments.iter().map(|s| s.pos - s.start).sum() } }
     pub fn fraction(&self) -> f64 { if self.status == Status::Complete { 1.0 } else if self.kind == tube::KIND && self.size > 0 && self.done() > 0 { (self.done() as f64 / self.size as f64).min(1.0) } else if !self.kind.is_empty() { if self.parts.1 > 0 { self.parts.0 as f64 / self.parts.1 as f64 } else { 0.0 } } else if self.size > 0 { self.done() as f64 / self.size as f64 } else { 0.0 } }
+    pub fn sign(&mut self, at: &str, (user, password): (String, String)) { self.login_at = at.into(); self.user = user; self.password = password; self.ask = None; }
     pub fn queued(&self) -> bool { !self.queue.is_empty() }
     pub fn seconds_left(&self) -> Option<i64> { if !self.kind.is_empty() && self.status.active() && self.speed > 1.0 && self.parts.0 > 0 { return Some((self.done() as f64 / self.fraction() * (1.0 - self.fraction()) / self.speed) as i64); } if !self.status.active() || self.size <= 0 || self.speed < 1.0 { return None; } let s = (self.size - self.done()) as f64 / self.speed; if s > 8_640_000.0 { None } else { Some(s.max(0.0) as i64) } }
 }
@@ -70,7 +71,7 @@ type Hook = Box<dyn Fn(Event) + Send + Sync>;
 /// Counts what was downloaded in the current period, for the data cap.
 #[derive(Default)] struct Cap { on: bool, bytes: i64, period: i64, start: i64, used: i64 }
 pub struct Engine {
-    pub home: PathBuf, /** The folder a portable copy is in. */ place: Option<PathBuf>, items: Mutex<Vec<Arc<Item>>>, cfg: Mutex<Settings>, limiter: Limiter, pub(crate) uploads: Limiter, pub routers: Mutex<Vec<String>>, pub min_split: AtomicI64, /** For tests: lets a YouTube video come from this PC. */ pub tube_near: AtomicBool, running: Mutex<HashMap<String, bool>>, cap: Mutex<Cap>, dirty: AtomicBool, quit: AtomicBool, saving: Mutex<Instant>, wake: (Mutex<bool>, Condvar), ended: Mutex<Option<Hook>>, ticker: Mutex<Option<thread::JoinHandle<()>>>,
+    pub home: PathBuf, /** The folder a portable copy is in. */ place: Option<PathBuf>, items: Mutex<Vec<Arc<Item>>>, cfg: Mutex<Settings>, limiter: Limiter, pub(crate) uploads: Limiter, pub routers: Mutex<Vec<String>>, pub min_split: AtomicI64, /** For tests: lets a YouTube video come from this PC. */ pub tube_near: AtomicBool, running: Mutex<HashMap<String, bool>>, /** Logins typed in since PDM was started: server, name, password. */ given: Mutex<Vec<(String, String, String)>>, cap: Mutex<Cap>, dirty: AtomicBool, quit: AtomicBool, saving: Mutex<Instant>, wake: (Mutex<bool>, Condvar), ended: Mutex<Option<Hook>>, ticker: Mutex<Option<thread::JoinHandle<()>>>,
 }
 
 impl Engine {
@@ -78,12 +79,19 @@ impl Engine {
     /// `place` is the folder a portable copy is in; paths follow it when it is moved.
     pub fn open_at(home: &Path, place: Option<&Path>) -> io::Result<Arc<Engine>> {
         fs::create_dir_all(home)?;
-        let e = Arc::new(Engine { home: home.into(), place: place.map(|p| p.into()), items: Mutex::default(), cfg: Mutex::default(), limiter: Limiter::new(0), uploads: Limiter::new(0), routers: Mutex::new(swarm::routers()), min_split: AtomicI64::new(512 * 1024), tube_near: AtomicBool::new(false), running: Mutex::default(), cap: Mutex::default(), dirty: AtomicBool::new(false),
+        let e = Arc::new(Engine { home: home.into(), place: place.map(|p| p.into()), items: Mutex::default(), cfg: Mutex::default(), limiter: Limiter::new(0), uploads: Limiter::new(0), routers: Mutex::new(swarm::routers()), min_split: AtomicI64::new(512 * 1024), tube_near: AtomicBool::new(false), running: Mutex::default(), given: Mutex::default(), cap: Mutex::default(), dirty: AtomicBool::new(false),
             quit: AtomicBool::new(false), saving: Mutex::new(Instant::now()), wake: Default::default(), ended: Mutex::default(), ticker: Mutex::default() });
         e.load(); e.resume_seeding(); let t = e.clone(); *e.ticker.lock().unwrap() = Some(thread::Builder::new().name("ticker".into()).stack_size(256 << 10).spawn(move || t.tick_loop())?); Ok(e)
     }
     pub fn on_event(&self, f: impl Fn(Event) + Send + Sync + 'static) { *self.ended.lock().unwrap() = Some(Box::new(f)); }
     pub fn cfg(&self) -> Settings { self.cfg.lock().unwrap().clone() }
+    /// A login typed in earlier for this server, unless it is the one that was just tried; then it is forgotten.
+    pub fn known_login(&self, at: &str, tried: (&str, &str)) -> Option<(String, String)> { let mut g = self.given.lock().unwrap(); let k = g.iter().position(|x| x.0 == at)?; if (g[k].1.as_str(), g[k].2.as_str()) == tried { g.remove(k); return None; } Some((g[k].1.clone(), g[k].2.clone())) }
+    /// Notes a login for a server until PDM exits, or with `keep` in the site logins.
+    pub fn give_login(&self, at: &str, (user, password): (String, String), keep: bool) {
+        { let mut g = self.given.lock().unwrap(); g.retain(|x| x.0 != at); g.push((at.into(), user.clone(), password.clone())); }
+        if let Some(u) = http::Url::parse(at).filter(|_| keep) { self.configure(|c| { c.logins.retain(|l| !l.site.eq_ignore_ascii_case(&u.host)); c.logins.push(Login { site: u.host, user, password }); }); }
+    }
     /// Changes settings, saves them, and applies the speed limit.
     pub fn configure(&self, f: impl FnOnce(&mut Settings)) { let x = { let mut c = self.cfg.lock().unwrap(); f(&mut c); c.settle(); self.apply(&c); self.settings(&c) }; self.write("settings.xml", &x); self.touch(); }
     fn apply(&self, c: &Settings) { self.uploads.rate.store(c.upload_limit, Relaxed); self.limiter.rate.store(if c.limit_on { c.speed_limit } else { 0 }, Relaxed); let mut q = self.cap.lock().unwrap(); if q.start == 0 { q.start = c.cap_start; q.used = c.cap_used; } q.on = c.cap_on; q.bytes = c.cap_mb << 20; q.period = c.cap_hours as i64 * 3600; }
@@ -110,7 +118,7 @@ impl Engine {
     }
 
     pub fn start(self: &Arc<Self>, i: &Arc<Item>) {
-        let mut run = i.run.lock().unwrap(); { let mut d = i.get(); if run.is_some() { return; } if d.status == Status::Complete { let t = d.kind == "torrent"; drop(d); drop(run); if t { self.seed(i); } return; } d.error.clear(); d.status = Status::Connecting; d.tried = now(); d.speed = 0.0; d.sample = None; }
+        let mut run = i.run.lock().unwrap(); { let mut d = i.get(); if run.is_some() { return; } if d.status == Status::Complete { let t = d.kind == "torrent"; drop(d); drop(run); if t { self.seed(i); } return; } d.error.clear(); d.ask = None; d.status = Status::Connecting; d.tried = now(); d.speed = 0.0; d.sample = None; }
         let t = Arc::new(Transfer { eng: self.clone(), item: i.clone(), stop: Arc::default(), fatal: Mutex::default(), workers: AtomicU32::new(0), file: Mutex::default(), over: Default::default() }); *run = Some(t.clone()); drop(run);
         if thread::Builder::new().name("download".into()).stack_size(512 << 10).spawn(move || t.main()).is_err() { *i.run.lock().unwrap() = None; let mut d = i.get(); d.status = Status::Error; d.error = "Windows could not start another thread.".into(); } self.touch();
     }
@@ -143,7 +151,7 @@ impl Engine {
         let i = &t.item;
         {
             let mut run = i.run.lock().unwrap(); let mut d = i.get(); for s in &mut d.segments { s.active = false; s.reserved = s.pos; if !s.done() { s.doing = Doing::Idle; } } d.speed = 0.0; *run = None;
-            match r { Ok(()) => { d.status = Status::Complete; d.completed = now(); d.queue.clear(); d.error.clear(); d.cookies.clear(); d.segments.clear(); } Err(Error::Stopped) => d.status = Status::Paused, Err(e) => { d.status = Status::Error; d.error = e.explain(); } }
+            match r { Ok(()) => { d.status = Status::Complete; d.completed = now(); d.queue.clear(); d.error.clear(); d.cookies.clear(); d.segments.clear(); } Err(Error::Stopped) => d.status = Status::Paused, Err(e) => { d.status = Status::Error; d.error = e.explain(); if let Error::Login { at, refused } = e { d.ask = Some((at, refused)); } } }
         }
         *i.plan.lock().unwrap() = false; self.save(); *t.over.0.lock().unwrap() = true; t.over.1.notify_all(); self.touch(); self.emit(Event::Ended(i.clone()));
     }
@@ -182,7 +190,7 @@ impl Engine {
         let mut last = self.saving.lock().unwrap(); *last = Instant::now(); self.dirty.store(false, Release); let mut root = Node::new("downloads");
         for i in self.items() {
             let file = i.run.lock().unwrap().as_ref().and_then(|t| t.file.lock().unwrap().clone()); let mut n = Node::new("d"); let d = i.get().clone();
-            n.set("id", &i.id).set("url", &d.url).set("final", &d.final_url).set("file", &d.file).set("folder", d.folder.display()).set("cat", &d.category).set("desc", &d.description).set("ref", &d.referer).set("user", &d.user).set("pass", seal(&format!("{}|pass", i.id), &d.password)).set("ua", &d.agent).set("ck", if d.status == Status::Complete { String::new() } else { seal(&format!("{}|ck", i.id), &d.cookies) })
+            n.set("id", &i.id).set("url", &d.url).set("final", &d.final_url).set("file", &d.file).set("folder", d.folder.display()).set("cat", &d.category).set("desc", &d.description).set("ref", &d.referer).set("user", &d.user).set("pass", seal(&format!("{}|pass", i.id), &d.password)).set("at", &d.login_at).set("ua", &d.agent).set("ck", if d.status == Status::Complete { String::new() } else { seal(&format!("{}|ck", i.id), &d.cookies) })
                 .set("etag", &d.etag).set("mod", &d.modified).set("err", &d.error).set("size", d.size).set("resumable", d.resumable).set("queue", &d.queue).set("order", d.order).set("limit", d.limit).set("note", &d.note).set("kind", &d.kind).set("video", &d.video).set("audio", &d.audio).set("got", d.parts.0).set("of", d.parts.1).set("skip", &d.skip).set("up", d.uploaded).set("seed", d.seed).set("seq", d.seq).set("ends", d.ends).set("fixed", d.name_fixed).set("conn", d.connections).set("status", format!("{:?}", d.status)).set("added", iso(d.added)).set("tried", iso(d.tried)).set("completed", iso(d.completed));
             if d.status != Status::Complete && d.kind.is_empty() { let mut s = d.segments; s.sort_by_key(|s| s.start); for s in s { let mut k = Node::new("s"); k.set("a", s.start).set("p", s.pos).set("b", s.end); n.kids.push(k); } }
             // Data must reach the disk before we record it as downloaded, or a power cut could leave a hole.
@@ -217,7 +225,7 @@ impl Engine {
             let mut folder = PathBuf::from(a("folder")); if let Some((was, now, mine, here)) = &moved { folder = follow(&folder, was, now); if mine != here && !mine.as_os_str().is_empty() && e.attr("status") != "Complete" && segments.iter().all(|s| s.pos == s.start) && matches!(e.attr("got"), "" | "0") && folder.starts_with(mine) { folder = here.join(folder.strip_prefix(mine).unwrap()); } }   // one that has nothing yet goes to this PC's Downloads
             let queue = a("queue"); let num = |k| e.attr(k).parse().unwrap_or(0i64);
             let mut status = Status::parse(e.attr("status")); if status.active() { status = Status::Paused; }
-            items.push(Arc::new(Item { id, limiter: Limiter::new(num("limit")), swarm: Mutex::default(), plan: Mutex::default(), run: Mutex::default(), data: Mutex::new(Data { url: a("url"), final_url: a("final"), file: http::clean_name(e.attr("file")), folder, category: sort.clone().filter(|_| e.attr("kind") == "torrent").unwrap_or_else(|| a("cat")), description: a("desc"), referer: a("ref"), user: a("user"), password: unseal(&format!("{}|pass", e.attr("id")), e.attr("pass")), agent: a("ua"),
+            items.push(Arc::new(Item { id, limiter: Limiter::new(num("limit")), swarm: Mutex::default(), plan: Mutex::default(), run: Mutex::default(), data: Mutex::new(Data { url: a("url"), final_url: a("final"), file: http::clean_name(e.attr("file")), folder, category: sort.clone().filter(|_| e.attr("kind") == "torrent").unwrap_or_else(|| a("cat")), description: a("desc"), referer: a("ref"), user: a("user"), password: unseal(&format!("{}|pass", e.attr("id")), e.attr("pass")), login_at: a("at"), agent: a("ua"),
                 cookies: unseal(&format!("{}|ck", e.attr("id")), e.attr("ck")), etag: a("etag"), modified: a("mod"), error: a("err"), size, resumable: b("resumable"), queue, order: num("order"), limit: num("limit"), note: a("note"), kind: a("kind"), video: a("video"), audio: a("audio"), parts: (num("got") as u32, num("of") as u32), skip: a("skip"), uploaded: num("up"), seed: b("seed"), seq: b("seq"), ends: b("ends"), name_fixed: b("fixed"), connections: e.attr("conn").parse().unwrap_or(0), status, added: from_iso(e.attr("added")), tried: from_iso(e.attr("tried")), completed: from_iso(e.attr("completed")), segments, ..Default::default() }) }));
         }
     }
@@ -231,8 +239,9 @@ impl Engine {
 
 /// The request for a download, with its own or the site's saved login and the proxy filled in.
 pub fn request(d: &Data, c: &Settings, url: &str) -> Request {
-    let mut r = Request { url: url.into(), referer: d.referer.clone(), agent: if d.agent.is_empty() { c.agent.clone() } else { d.agent.clone() }, user: d.user.clone(), password: d.password.clone(), cookies: d.cookies.clone(), proxy: c.proxy_settings(), ..Default::default() }; let host = |u: &str| http::Url::parse(u).map(|u| u.host);
-    if r.user.is_empty() { if let Some(l) = host(&d.url).and_then(|h| c.login_for(&h).cloned()) { r.user = l.user; r.password = l.password; } } if !r.user.is_empty() && !http::Url::parse(&d.url).zip(http::Url::parse(url)).is_some_and(|(a, b)| a.trusts(&b)) { r.user.clear(); r.password.clear(); } r
+    let mut r = Request { url: url.into(), referer: d.referer.clone(), agent: if d.agent.is_empty() { c.agent.clone() } else { d.agent.clone() }, user: d.user.clone(), password: d.password.clone(), cookies: d.cookies.clone(), proxy: c.proxy_settings(), saved: c.logins.clone(), ..Default::default() }; let parse = http::Url::parse; if parse(&d.url).is_some_and(|u| u.https) && parse(url).is_some_and(|u| !u.https) { r.saved.clear(); } let host = |u: &str| http::Url::parse(u).map(|u| u.host);
+    if r.user.is_empty() { if let Some(l) = host(&d.url).and_then(|h| c.login_for(&h).cloned()) { r.user = l.user; r.password = l.password; } } else if !d.login_at.is_empty() && !parse(url).is_some_and(|u| u.ftp) { r.login_at = d.login_at.clone(); return r; }   // it goes along, but only that server gets it
+    if !r.user.is_empty() && !parse(&d.url).zip(parse(url)).is_some_and(|(a, b)| a.trusts(&b)) { r.user.clear(); r.password.clear(); } r
 }
 
 /// One running download: a set of worker threads sharing the item's segments.

@@ -1,5 +1,5 @@
 //! HTTP on top of WinHTTP (Windows' own TLS, proxy settings and updates), used asynchronously so a stop takes effect at once.
-use crate::sys::{ansi_bytes, from_w, w};
+use crate::{config::{login_for, Login}, sys::{ansi_bytes, from_w, w}};
 use std::{ffi::c_void, io, ptr::{null, null_mut}, sync::{atomic::{AtomicBool, Ordering}, Arc, Condvar, Mutex}, time::{Duration, Instant}};
 use windows_sys::Win32::{Foundation::GetLastError, Networking::WinHttp::*};
 
@@ -7,14 +7,14 @@ pub const CHUNK: usize = 512 << 10;   // most a single read asks for; memory is 
 const TIMEOUT: Duration = Duration::from_secs(35);
 
 #[derive(Debug)]
-pub enum Error { Stopped, Fatal(String), Status(u16), Net(u32), Early, Io(io::Error) }
+pub enum Error { Stopped, Fatal(String), Status(u16), /** This server (scheme, name and port) wants a name and password; `refused` if it didn't take the ones it got. */ Login { at: String, refused: bool }, Net(u32), Early, Io(io::Error) }
 impl From<io::Error> for Error { fn from(e: io::Error) -> Self { Error::Io(e) } }
 impl Error {
-    pub fn code(&self) -> u16 { if let Error::Status(c) = self { *c } else { 0 } }
+    pub fn code(&self) -> u16 { match self { Error::Status(c) => *c, Error::Login { .. } => 401, _ => 0 } }
     pub fn explain(&self) -> String {
         match self {
             Error::Stopped => "Stopped.".into(), Error::Fatal(s) => s.clone(), Error::Early => "The server closed the connection early.".into(), Error::Io(e) => e.to_string(),
-            Error::Status(401) => "The server needs a login (401).".into(), Error::Status(407) => "The proxy needs a login (407). Set it in Options, Connection.".into(), Error::Status(403) => "The server refused access; the link may have expired (403).".into(),
+            Error::Login { refused: true, .. } => "The server refused the login (401).".into(), Error::Status(401) | Error::Login { .. } => "The server needs a login (401).".into(), Error::Status(407) => "The proxy needs a login (407). Set it in Options, Connection.".into(), Error::Status(403) => "The server refused access; the link may have expired (403).".into(),
             Error::Status(c @ (404 | 410)) => format!("The file was not found on the server ({c})."), Error::Status(c) => format!("The server answered {c}."),
             Error::Net(12007) => "The server name could not be found. Check your internet connection.".into(), Error::Net(12002) => "The server did not respond in time.".into(),
             Error::Net(12175) => "A secure connection to the server could not be made.".into(), Error::Net(12029) => "Could not connect to the server.".into(), Error::Net(c) => format!("The connection was lost ({c})."),
@@ -148,6 +148,8 @@ impl Drop for Response { fn drop(&mut self) { let me = Arc::as_ptr(&self.ctx); s
 impl crate::net::Body for Response { fn read(&mut self) -> Result<&[u8], Error> { Response::read(self) } fn cap(&mut self, n: usize) { Response::cap(self, n) } }
 impl Response {
     pub fn header(&self, n: &str) -> &str { self.headers.iter().find(|h| h.0.eq_ignore_ascii_case(n)).map_or("", |h| &h.1) }
+    /// Whether a name and password would do. Some sites only accept a key that programs have to ask for.
+    fn takes_login(&self) -> bool { self.headers.iter().filter(|h| h.0.eq_ignore_ascii_case("WWW-Authenticate")).flat_map(|h| h.1.split(',')).any(|p| matches!(p.split_whitespace().next().unwrap_or("").to_ascii_lowercase().as_str(), "basic" | "digest" | "ntlm")) }
     pub fn length(&self) -> i64 { self.header("Content-Length").trim().parse().unwrap_or(-1) }
     fn wait(&self) -> Result<usize, Error> {
         let end = Instant::now() + TIMEOUT; let mut g = self.ctx.m.lock().unwrap();
@@ -170,19 +172,19 @@ impl Response {
 }
 
 #[derive(Clone, Default)]
-pub struct Request { pub url: String, pub referer: String, pub agent: String, pub user: String, pub password: String, pub cookies: String, pub range: Option<(i64, i64)>, pub if_range: String, pub proxy: Proxy, /** Refuse to be redirected from the internet to this PC or the local network. */ pub fence: bool }
+pub struct Request { pub url: String, pub referer: String, pub agent: String, pub user: String, pub password: String, pub cookies: String, pub range: Option<(i64, i64)>, pub if_range: String, pub proxy: Proxy, /** Refuse to be redirected from the internet to this PC or the local network. */ pub fence: bool, /** The server the login is for, if not the one in `url`. */ pub login_at: String, /** Logins kept for sites, for servers this leads to. */ pub saved: Vec<Login> }
 
 pub const INSIDE: &str = "It leads from the internet to this PC or your local network, so PDM refused it.";
 /// Sends a GET and follows redirects. Logins only ever go to the server the user gave them for.
 pub fn get(r: &Request, stop: &Arc<Stop>) -> Result<Response, Error> {
-    let mut u = Url::parse(&r.url).filter(|u| !u.ftp).ok_or_else(|| Error::Fatal("That isn't a web address.".into()))?; let home = u.clone(); let look = !matches!(r.proxy, Proxy::Named { .. }); let fence = r.fence && !inside(&u.host, look); let mut jar = Jar::load(&r.cookies);
+    let mut u = Url::parse(&r.url).filter(|u| !u.ftp).ok_or_else(|| Error::Fatal("That isn't a web address.".into()))?; let start = u.clone(); let home = if r.login_at.is_empty() { u.clone() } else { Url::parse(&r.login_at).unwrap_or_else(|| u.clone()) }; let look = !matches!(r.proxy, Proxy::Named { .. }); let fence = r.fence && !inside(&u.host, look); let mut jar = Jar::load(&r.cookies);
     for _ in 0..20 {
-        let login = home.trusts(&u) && !r.user.is_empty(); let resp = send(r, &u, &jar, login, stop)?;
+        let login = if home.trusts(&u) && !r.user.is_empty() { Some((&r.user, &r.password)) } else if u.https || !start.https { login_for(&r.saved, &u.host).map(|l| (&l.user, &l.password)) } else { None }; let resp = send(r, &u, &jar, login, stop)?;
         if matches!(resp.status, 301 | 302 | 303 | 307 | 308) && !resp.header("Location").is_empty() {
             for (k, v) in &resp.headers { if k.eq_ignore_ascii_case("Set-Cookie") { jar.set(&u, v); } }
             u = u.join(resp.header("Location")).filter(|u| !u.ftp).ok_or_else(|| Error::Fatal("The server redirected to an address that isn't a web page.".into()))?; if fence && inside(&u.host, look) { return Err(Error::Fatal(INSIDE.into())); } continue;
         }
-        return if resp.status == 200 || resp.status == 206 { Ok(resp) } else { Err(Error::Status(resp.status)) };
+        return if resp.status == 200 || resp.status == 206 { Ok(resp) } else if resp.status == 401 && resp.takes_login() { Err(Error::Login { at: u.origin(), refused: login.is_some() }) } else { Err(Error::Status(resp.status)) };
     }
     Err(Error::Fatal("The server keeps redirecting in a circle.".into()))
 }
@@ -190,7 +192,7 @@ pub fn get(r: &Request, stop: &Arc<Stop>) -> Result<Response, Error> {
 /// WinHTTP decodes headers with the system's old code page, but servers send UTF-8. Undo that where the result is valid.
 fn wire(b: &[u16]) -> String { let s = from_w(b); if s.is_ascii() { return s; } ansi_bytes(&s).and_then(|v| String::from_utf8(v).ok()).unwrap_or(s) }
 
-fn send(r: &Request, u: &Url, jar: &Jar, login: bool, stop: &Arc<Stop>) -> Result<Response, Error> {
+fn send(r: &Request, u: &Url, jar: &Jar, login: Option<(&String, &String)>, stop: &Arc<Stop>) -> Result<Response, Error> {
     let clean = |s: &str| s.chars().filter(|c| !c.is_control()).collect::<String>(); let err = || Error::Net(unsafe { GetLastError() });
     unsafe {
         let ses = session(&r.proxy); if ses.is_null() { return Err(if matches!(r.proxy, Proxy::Named { .. }) { Error::Fatal("The proxy address in Options isn't valid.".into()) } else { err() }); } let c = Handle(WinHttpConnect(ses, w(&u.host).as_ptr(), u.port, 0)); if c.0.is_null() { return Err(err()); }
@@ -213,7 +215,7 @@ fn send(r: &Request, u: &Url, jar: &Jar, login: bool, stop: &Arc<Stop>) -> Resul
             let r2 = r1.and_then(|_| { resp.ctx.m.lock().unwrap().done = None; resp.begin(WinHttpReceiveResponse(resp.h.0, null_mut())) });
             if let Err(Error::Net(12032)) = r2 { if attempt < 4 { continue; } } r2?;   // ERROR_WINHTTP_RESEND_REQUEST
             let (mut code, mut n) = (0u32, 4u32); WinHttpQueryHeaders(resp.h.0, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, null(), &mut code as *mut u32 as *mut c_void, &mut n, null_mut()); resp.status = code as u16;
-            let who = match &r.proxy { Proxy::Named { user, password, .. } if code == 407 && !user.is_empty() && !asked.1 => { asked.1 = true; Some((WINHTTP_AUTH_TARGET_PROXY, user, password)) } _ if code == 401 && login && !asked.0 => { asked.0 = true; Some((WINHTTP_AUTH_TARGET_SERVER, &r.user, &r.password)) } _ => None };
+            let who = match &r.proxy { Proxy::Named { user, password, .. } if code == 407 && !user.is_empty() && !asked.1 => { asked.1 = true; Some((WINHTTP_AUTH_TARGET_PROXY, user, password)) } _ if code == 401 && !asked.0 => { asked.0 = true; login.map(|(u, p)| (WINHTTP_AUTH_TARGET_SERVER, u, p)) } _ => None };
             if let Some((target, user, password)) = who {
                 let (mut sup, mut first, mut t) = (0, 0, 0); if WinHttpQueryAuthSchemes(resp.h.0, &mut sup, &mut first, &mut t) != 0 {
                     let s = [WINHTTP_AUTH_SCHEME_DIGEST, WINHTTP_AUTH_SCHEME_BASIC, WINHTTP_AUTH_SCHEME_NTLM].into_iter().find(|s| sup & s != 0);

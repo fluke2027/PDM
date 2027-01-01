@@ -44,7 +44,9 @@ Fast downloads, videos and torrents for Windows, in one small program with a cla
 - Updates itself: PDM looks for a new version once a day and asks before installing it. Downloads pause for a moment and then carry on.
 - Drag finished files from the list or from the finished window into a folder or another program, such as a browser or a chat. They are copied; hold Shift to move them, and PDM's list follows.
 - Virus scan of finished files with Windows Defender or your own scanner. It can be turned off in Options, More.
-- Site logins (encrypted for your Windows account), proxy, sounds, tray icon, and a floating drop target for links.
+- Asks for the name and password when a server wants a login, and can remember them for that site (encrypted for your Windows account).
+- Shows how far a download is on the taskbar icon: yellow when paused, red when it failed.
+- Proxy, sounds, tray icon, and a floating drop target for links.
 
 ## Install
 

@@ -42,6 +42,7 @@ impl Server {
             head(&mut s, format!("HTTP/1.1 {st}\r\nContent-Type: {t}\r\nContent-Length: {}\r\n", z - a + 1))?; s.write_all(&b[a as usize..=z as usize])?; let _ = s.shutdown(std::net::Shutdown::Write); let _ = s.read(&mut b"0".to_vec()); return Ok(());
         }
         match c.mode {
+            "login" if h("Authorization").as_deref() != Some("Basic dTpwdw==") => return empty(&mut s, "401 Unauthorized\r\nWWW-Authenticate: Negotiate\r\nWWW-Authenticate: Basic realm=\"a, b\""), "key" => return empty(&mut s, "401 Unauthorized\r\nWWW-Authenticate: Bearer realm=\"x\""),   // u and pw
             "404" => return empty(&mut s, "404 Not Found"), "redirect" => return empty(&mut s, &format!("302 Found\r\nSet-Cookie: hop=1; Path=/\r\nLocation: {}", c.redirect)), "loop" => return empty(&mut s, "302 Found\r\nLocation: /again"),
             "auth" if !h("Authorization").is_some_and(|a| a.starts_with("Basic ")) => return empty(&mut s, "401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"x\""), "cookie" if !h("Cookie").unwrap_or_default().contains("session=abc") => return empty(&mut s, "403 Forbidden"), _ => {}
         }

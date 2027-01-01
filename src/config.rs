@@ -42,6 +42,8 @@ impl Entry for Queue {
 #[derive(Clone, PartialEq)] pub struct Login { pub site: String, pub user: String, pub password: String }
 impl Entry for Login { fn parts(&self) -> Vec<String> { vec![self.site.clone(), self.user.clone(), seal(&format!("{}|{}", self.site, self.user), &self.password)] } fn from(p: &[&str]) -> Option<Login> { if p.len() < 3 || p[0].is_empty() { return None; } Some(Login { site: p[0].into(), user: p[1].into(), password: unseal(&format!("{}|{}", p[0], p[1]), p[2]) }) } }
 
+pub fn login_for<'a>(logins: &'a [Login], host: &str) -> Option<&'a Login> { logins.iter().filter(|l| { let s = l.site.trim_start_matches('.'); host.eq_ignore_ascii_case(s) || host.len() > s.len() && host.to_ascii_lowercase().ends_with(&format!(".{}", s.to_ascii_lowercase())) }).max_by_key(|l| l.site.len()) }
+
 macro_rules! settings { ($($f:ident $n:literal $t:ty = $d:expr;)*) => {
     #[derive(Clone)] pub struct Settings { $(pub $f: $t,)* }
     impl Default for Settings { fn default() -> Self { Settings { $($f: $d,)* } } }
@@ -60,7 +62,7 @@ settings! {
     torrent_peers "TorrentPeers" u32 = 60; upload_limit "UploadLimit" i64 = 0; seed_on "Seed" bool = true; seed_percent "SeedPercent" u32 = 100; dht "FindPeers" bool = true; listen_on "AcceptPeers" bool = false; listen_port "PeerPort" u32 = 51423;
     update_on "Updates" bool = true; update_last "UpdatesChecked" i64 = 0; update_skip "UpdatesSkip" String = String::new(); resume "Resume" String = String::new();
 }
-pub const AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) PDM/1.6";
+pub const AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) PDM/1.7";
 /// Everything in the default categories except plain text, which browsers show themselves.
 pub fn default_capture() -> String { DEFAULT_CATEGORIES.iter().flat_map(|c| c.1.split(' ')).filter(|t| !matches!(*t, "txt" | "csv" | "rtf")).collect::<Vec<_>>().join(" ") }
 
@@ -83,7 +85,7 @@ impl Settings {
     pub fn category_names(&self) -> Vec<String> { self.categories.iter().map(|c| c.name.clone()).chain([GENERAL.into()]).collect() }
     pub fn folder_for(&self, category: &str) -> std::path::PathBuf { let b = std::path::PathBuf::from(&self.base_folder); match self.categories.iter().find(|c| c.name == category) { Some(c) if !c.folder.is_empty() => c.folder.clone().into(), Some(c) if self.category_folders => b.join(crate::http::clean_name(&c.name)), _ => b } }
     /// The saved login for a server, if any. "example.com" also covers its subdomains.
-    pub fn login_for(&self, host: &str) -> Option<&Login> { self.logins.iter().filter(|l| { let s = l.site.trim_start_matches('.'); host.eq_ignore_ascii_case(s) || host.len() > s.len() && host.to_ascii_lowercase().ends_with(&format!(".{}", s.to_ascii_lowercase())) }).max_by_key(|l| l.site.len()) }
+    pub fn login_for(&self, host: &str) -> Option<&Login> { login_for(&self.logins, host) }
     pub fn queue(&self, name: &str) -> Option<&Queue> { self.queues.iter().find(|q| q.name == name) }
     pub fn proxy_settings(&self) -> crate::http::Proxy { match self.proxy_mode.as_str() { "None" => crate::http::Proxy::Direct, "Manual" if !self.proxy.trim().is_empty() => crate::http::Proxy::Named { at: self.proxy.trim().into(), user: self.proxy_user.clone(), password: self.proxy_password.0.clone() }, _ => crate::http::Proxy::System } }
 }

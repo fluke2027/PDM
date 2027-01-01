@@ -1,7 +1,7 @@
 //! Theme, drawing helpers, icons, and the small form toolkit the windows are built with.
 use crate::sys::{from_w, w};
 use std::{cell::{Cell, OnceCell, RefCell}, collections::HashMap, ffi::c_void, mem::zeroed, ptr::{null, null_mut}, rc::{Rc, Weak}, sync::atomic::{AtomicI32, Ordering::Relaxed}};
-use windows_sys::Win32::{Foundation::*, Graphics::{Dwm::DwmSetWindowAttribute, Gdi::*, GdiPlus::*}, Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL}, System::{LibraryLoader::*, Registry::*}, UI::{Controls::*, HiDpi::GetDpiForSystem, Input::KeyboardAndMouse::*, Shell::*, WindowsAndMessaging::*}};
+use windows_sys::{core::GUID, Win32::{Foundation::*, Graphics::{Dwm::DwmSetWindowAttribute, Gdi::*, GdiPlus::*}, Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL}, System::{Com::{CoCreateInstance, CLSCTX_INPROC_SERVER}, LibraryLoader::*, Registry::*}, UI::{Controls::*, HiDpi::GetDpiForSystem, Input::KeyboardAndMouse::*, Shell::*, WindowsAndMessaging::*}}};
 
 const SS_NOPREFIX: u32 = 0x80; const SS_CENTERIMAGE: u32 = 0x200; const SS_ENDELLIPSIS: u32 = 0x4000; const SS_OWNERDRAW: u32 = 0xD;
 
@@ -232,6 +232,25 @@ pub fn tick_box(dc: HDC, b: RECT, on: bool) {
     unsafe { let mut g = null_mut(); if GdipCreateFromHDC(dc, &mut g) == 0 { let q = Pen32::new(g, b.left, b.top, b.right - b.left); let mut n = null_mut(); GdipCreatePen1(Pen32::argb(p.accent_text), 4.5, UnitWorld, &mut n); let v = [PointF { X: 7.0, Y: 16.5 }, PointF { X: 13.5, Y: 23.5 }, PointF { X: 25.5, Y: 9.0 }]; GdipDrawLines(q.g, n, v.as_ptr(), 3); GdipDeletePen(n); GdipDeleteGraphics(g); } }
 }
 
+// ---- the taskbar ------------------------------------------------------------------------------
+/// What a window's taskbar icon shows: nothing, a moving bar for an unknown size, or how far it is.
+#[derive(Clone, Copy, PartialEq, Debug)] pub enum Task { Off = 0, Busy = 1, On = 2, Bad = 4, Paused = 8 }
+thread_local! { static TASKS: RefCell<Vec<(usize, Task, u64)>> = const { RefCell::new(vec![]) }; static TASKBAR: Cell<*mut c_void> = const { Cell::new(null_mut()) }; static TASK_NEW: u32 = unsafe { RegisterWindowMessageW(w("TaskbarButtonCreated").as_ptr()) }; }
+/// Shows progress on a window's taskbar icon. Windows combines them when it groups the windows under one icon.
+pub fn task(h: HWND, what: Task, part: f64) {
+    let k = if matches!(what, Task::Off | Task::Busy) { 0 } else { (part.clamp(0.0, 1.0) * 1000.0) as u64 }; let now = (h as usize, what, k); let was = TASKS.with_borrow_mut(|v| { v.retain(|x| unsafe { IsWindow(x.0 as HWND) } != 0); let i = v.iter().position(|x| x.0 == now.0); match i { Some(i) => std::mem::replace(&mut v[i], now), None => { v.push(now); (now.0, Task::Off, 0) } } }); if was == now { return; }
+    unsafe {   // ITaskbarList3; nothing is borrowed here, as these calls let other messages in
+        const LIST: GUID = GUID::from_u128(0x56fdf344_fd6d_11d0_958a_006097c9a090); const LIST3: GUID = GUID::from_u128(0xea1afb91_9e28_4b86_90e9_9e9f8a5eefaf); let call = |o: *mut c_void, n: usize| *(*(o as *const *const usize)).add(n);
+        if TASKBAR.get().is_null() { let mut o = null_mut(); if CoCreateInstance(&LIST, null_mut(), CLSCTX_INPROC_SERVER, &LIST3, &mut o) != 0 || o.is_null() { return; } let init: unsafe extern "system" fn(*mut c_void) -> i32 = std::mem::transmute(call(o, 3)); init(o); TASKBAR.set(o); }
+        let o = TASKBAR.get(); let state: unsafe extern "system" fn(*mut c_void, HWND, i32) -> i32 = std::mem::transmute(call(o, 10)); let value: unsafe extern "system" fn(*mut c_void, HWND, u64, u64) -> i32 = std::mem::transmute(call(o, 9));
+        if !matches!(what, Task::Off | Task::Busy) { value(o, h, k, 1000); } if was.1 != what || what != Task::On { state(o, h, what as i32); }
+    }
+}
+/// What `task` last showed for a window, in thousandths.
+pub fn task_shown(h: HWND) -> (Task, u64) { TASKS.with_borrow(|v| v.iter().find(|x| x.0 == h as usize).map_or((Task::Off, 0), |x| (x.1, x.2))) }
+/// A window's taskbar icon is new, so it shows nothing yet. True if that is what the message says.
+pub fn task_new(h: HWND, m: u32) -> bool { if m == 0 || m != TASK_NEW.with(|t| *t) { return false; } TASKS.with_borrow_mut(|v| v.retain(|x| x.0 != h as usize)); true }
+
 // ---- forms ------------------------------------------------------------------------------------
 /// What a window does. All state sits in cells, because Windows can call back in at any time.
 pub trait Handler {
@@ -375,7 +394,7 @@ unsafe extern "system" fn form_proc(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> L
     if m == WM_NCCREATE { SetWindowLongPtrW(h, GWLP_USERDATA, (*(l as *const CREATESTRUCTW)).lpCreateParams as isize); return DefWindowProcW(h, m, wp, l); }
     let raw = GetWindowLongPtrW(h, GWLP_USERDATA) as *const Form; if raw.is_null() { return DefWindowProcW(h, m, wp, l); }
     if m == WM_NCDESTROY { SetWindowLongPtrW(h, GWLP_USERDATA, 0); let f = Rc::from_raw(raw); f.hwnd.set(null_mut()); f.unlock(); if let Some(a) = f.act.get() { a.closed(&f); } PostMessageW(null_mut(), WM_NULL, 0, 0); return 0; }
-    let Some(f) = (*raw).me.get().and_then(|w| w.upgrade()) else { return DefWindowProcW(h, m, wp, l) }; let p = pal(); let act = f.act.get();
+    let Some(f) = (*raw).me.get().and_then(|w| w.upgrade()) else { return DefWindowProcW(h, m, wp, l) }; let p = pal(); let act = f.act.get(); if task_new(h, m) { return 0; }   // its next tick shows it again
     let kind = |c: HWND| f.all.borrow().iter().find(|x| x.h == c).map(|x| (x.kind, x.id)); let brush = |dc: HDC, c: u32| { SetBkColor(dc, c); SetDCBrushColor(dc, c); GetStockObject(DC_BRUSH) as isize };
     match m {
         WM_ERASEBKGND => return 1,

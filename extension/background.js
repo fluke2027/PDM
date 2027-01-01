@@ -1,5 +1,5 @@
 // Offers browser downloads, videos and links to PDM. If PDM can't take a download, the browser carries on as if nothing happened.
-const HOST = "app.pdm.host", BUILD = "1.6.0";   // the version of this script; the manifest can be newer than the script a browser has stored
+const HOST = "app.pdm.host", BUILD = "1.7.0";   // the version of this script; the manifest can be newer than the script a browser has stored
 const FIREFOX = !chrome.downloads.onDeterminingFilename;   // it can't hold a download back, and gets this extension from Mozilla, not from PDM's files
 const isMagnet = u => /^magnet:\?/i.test(u || "");
 const isWeb = u => /^https?:\/\//i.test(u || "");

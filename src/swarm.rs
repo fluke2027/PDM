@@ -27,7 +27,7 @@ fn compact(b: &[u8], six: bool) -> Vec<SocketAddr> { b.chunks_exact(if six { 18 
 
 impl Swarm {
     pub fn new(hash: [u8; 20], trackers: &[String], meta: Option<Meta>, o: Options, down: Meter, up: Meter) -> Arc<Swarm> {
-        let mut me = *b"-PD1600-000000000000"; for c in &mut me[8..] { *c = b"0123456789abcdefghijklmnopqrstuvwxyz"[random() as usize % 36]; } let t = Instant::now();
+        let mut me = *b"-PD1700-000000000000"; for c in &mut me[8..] { *c = b"0123456789abcdefghijklmnopqrstuvwxyz"[random() as usize % 36]; } let t = Instant::now();
         let s = Arc::new(Swarm { hash, me, meta: OnceLock::new(), store: OnceLock::new(), st: Mutex::default(), stop: Arc::default(), o, down, up, tracks: Mutex::new(trackers.iter().map(|u| Track { url: u.clone(), next: t, last: None, started: false, busy: false, fails: 0, say: String::new() }).collect()), live: AtomicUsize::new(0), next: AtomicU64::new(1), fail: Mutex::default(), got: AtomicI64::new(0), given: AtomicI64::new(0), base_given: AtomicI64::new(0), dht: Mutex::new((t, false)), joined: AtomicBool::new(false), on: AtomicBool::new(false) });
         if let Some(m) = meta { let _ = s.meta.set(Arc::new(m)); } let mut a = all().lock().unwrap(); a.retain(|w| w.strong_count() > 0); a.push(Arc::downgrade(&s)); drop(a); s
     }
